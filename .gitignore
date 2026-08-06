@@ -1,0 +1,6 @@
+# macOS
+.DS_Store
+
+# Local llama.cpp source and builds
+/vendor/
+/build-*/
