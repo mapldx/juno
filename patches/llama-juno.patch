@@ -1,0 +1,408 @@
+diff --git a/ggml/src/ggml-cpu/CMakeLists.txt b/ggml/src/ggml-cpu/CMakeLists.txt
+index 836bae4d0..4b2f7af58 100644
+--- a/ggml/src/ggml-cpu/CMakeLists.txt
++++ b/ggml/src/ggml-cpu/CMakeLists.txt
+@@ -690,6 +690,8 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
+             list(APPEND GGML_CPU_SOURCES ${GGML_KLEIDIAI_SME_SOURCES})
+ 
+             list(APPEND GGML_KLEIDIAI_SME2_SOURCES
++                ${CMAKE_CURRENT_SOURCE_DIR}/../../../../src/q2_k_sme2.c
++                ${CMAKE_CURRENT_SOURCE_DIR}/../../../../src/iq2_s_sme2.c
+                 ${KLEIDIAI_SRC}/kai/ukernels/matmul/matmul_clamp_f32_qsi8d32p_qsi4c32p/kai_matmul_clamp_f32_qsi8d32p1x4_qsi4c32p4vlx4_1x4vl_sme2_sdot.c
+                 ${KLEIDIAI_SRC}/kai/ukernels/matmul/matmul_clamp_f32_qai8dxp_qsi8cxp/kai_matmul_clamp_f32_qai8dxp1vlx4_qsi8cxp4vlx4_1vlx4vl_sme2_mopa.c
+                 ${KLEIDIAI_SRC}/kai/ukernels/matmul/matmul_clamp_f32_qai8dxp_qsi8cxp/kai_matmul_clamp_f32_qai8dxp1vlx4_qsi8cxp4vlx4_1vlx4vl_sme2_mopa_asm.S
+@@ -711,6 +713,11 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
+                 ${KLEIDIAI_SRC}/kai/kai_common_sme_asm.S)
+             set_source_files_properties(${GGML_KLEIDIAI_SME2_SOURCES}
+                 PROPERTIES COMPILE_OPTIONS "-fno-tree-vectorize;${ARCH_FLAGS_TEMP}+sve+sve2+sme2+fp16")
++            list(APPEND GGML_CPU_SOURCES
++                ${CMAKE_CURRENT_SOURCE_DIR}/../../../../src/q2_k_pack.c
++                ${CMAKE_CURRENT_SOURCE_DIR}/../../../../src/iq2_s_pack.c)
++            target_include_directories(${GGML_CPU_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../include)
++            target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_JUNO_Q2_SME2 GGML_JUNO_IQ2_S_SME2)
+             list(APPEND GGML_CPU_SOURCES ${GGML_KLEIDIAI_SME2_SOURCES})
+             set(PRIVATE_ARCH_FLAGS "-fno-tree-vectorize;${PRIVATE_ARCH_FLAGS}")
+         endif()
+diff --git a/ggml/src/ggml-cpu/repack.cpp b/ggml/src/ggml-cpu/repack.cpp
+index 9689ca3ce..a67928988 100644
+--- a/ggml/src/ggml-cpu/repack.cpp
++++ b/ggml/src/ggml-cpu/repack.cpp
+@@ -18,6 +18,20 @@
+ 
+ #include "repack.h"
+ 
++#if defined(GGML_JUNO_Q2_SME2) || defined(GGML_JUNO_IQ2_S_SME2)
++#include <array>
++#include <atomic>
++#include <cstdlib>
++#endif
++
++#if defined(GGML_JUNO_Q2_SME2)
++#include "juno/q2_k_sme2.h"
++#endif
++
++#if defined(GGML_JUNO_IQ2_S_SME2)
++#include "juno/iq2_s_sme2.h"
++#endif
++
+ #if defined(__GNUC__)
+ #pragma GCC diagnostic ignored "-Woverlength-strings"
+ #endif
+@@ -4152,9 +4166,306 @@ template <> void gemm<block_q2_K, 1, 16, GGML_TYPE_Q8_K>(int n, float * s, size_
+ 
+ class tensor_traits_base : public ggml::cpu::tensor_traits {
+   public:
++    virtual size_t repack_size(const ggml_tensor * tensor) const {
++        return ggml_nbytes(tensor);
++    }
+     virtual int repack(struct ggml_tensor * t, const void * data, size_t data_size) = 0;
+ };
+ 
++#if defined(GGML_JUNO_Q2_SME2)
++class q2_k_sme2_tensor_traits final : public tensor_traits_base {
++    static constexpr size_t tile_rows = 64;
++    static constexpr size_t groups = 16;
++    static constexpr size_t q2_group_bytes = tile_rows * 16 / 4;
++
++    static size_t blocks(const ggml_tensor * tensor) {
++        return tensor->ne[0] / QK_K;
++    }
++
++    static size_t tiles(const ggml_tensor * tensor) {
++        return tensor->ne[1] / tile_rows;
++    }
++
++    static size_t q2_bytes(const ggml_tensor * tensor) {
++        return tiles(tensor) * blocks(tensor) * groups * q2_group_bytes;
++    }
++
++    static size_t metadata_bytes(const ggml_tensor * tensor) {
++        return tiles(tensor) * blocks(tensor) * groups * tile_rows;
++    }
++
++    static size_t scale_count(const ggml_tensor * tensor) {
++        return tiles(tensor) * blocks(tensor) * tile_rows;
++    }
++
++    static size_t work_stride(const ggml_tensor * op) {
++        const size_t block_count = blocks(op->src[0]);
++        return GGML_PAD(
++            block_count * sizeof(block_q8_K) + block_count * QK_K +
++            block_count * groups * sizeof(int32_t) + block_count * sizeof(float),
++            64);
++    }
++
++    bool work_size(int, const ggml_tensor * op, size_t & size) override {
++        if (op->op != GGML_OP_MUL_MAT || op->src[1]->type != GGML_TYPE_F32) {
++            return false;
++        }
++        size = work_stride(op) * ggml_nrows(op->src[1]);
++        return true;
++    }
++
++    bool compute_forward(ggml_compute_params * params, ggml_tensor * op) override {
++        if (op->op != GGML_OP_MUL_MAT || op->src[1]->type != GGML_TYPE_F32) {
++            return false;
++        }
++
++        const ggml_tensor * weights = op->src[0];
++        const ggml_tensor * input = op->src[1];
++        const size_t block_count = blocks(weights);
++        const size_t input_rows = ggml_nrows(input);
++        const size_t stride = work_stride(op);
++        const ggml_from_float_t quantize = ggml_get_type_traits_cpu(GGML_TYPE_Q8_K)->from_float;
++
++        for (size_t input_row = params->ith; input_row < input_rows; input_row += params->nth) {
++            uint8_t * work = static_cast<uint8_t *>(params->wdata) + input_row * stride;
++            auto * q8 = reinterpret_cast<block_q8_K *>(work);
++            int8_t * values = reinterpret_cast<int8_t *>(q8 + block_count);
++            int32_t * sums = reinterpret_cast<int32_t *>(values + block_count * QK_K);
++            float * scales = reinterpret_cast<float *>(sums + block_count * groups);
++            const float * source = reinterpret_cast<const float *>(
++                static_cast<const uint8_t *>(input->data) + input_row * input->nb[1]);
++
++            quantize(source, q8, weights->ne[0]);
++            for (size_t block = 0; block < block_count; ++block) {
++                std::memcpy(values + block * QK_K, q8[block].qs, QK_K);
++                for (size_t group = 0; group < groups; ++group) {
++                    sums[block * groups + group] = q8[block].bsums[group];
++                }
++                scales[block] = q8[block].d;
++            }
++        }
++        ggml_barrier(params->threadpool);
++
++        const size_t first_tile = tiles(weights) * params->ith / params->nth;
++        const size_t last_tile = tiles(weights) * (params->ith + 1) / params->nth;
++        if (first_tile < last_tile) {
++            const uint8_t * packed = static_cast<const uint8_t *>(weights->data);
++            const uint8_t * q2 = packed;
++            const uint8_t * metadata = q2 + q2_bytes(weights);
++            const uint16_t * d = reinterpret_cast<const uint16_t *>(metadata + metadata_bytes(weights));
++            const uint16_t * dmin = d + scale_count(weights);
++            alignas(64) static const std::array<int8_t, 64> lut = [] {
++                std::array<int8_t, 64> values{};
++                for (int value = 0; value < 16; ++value) {
++                    values[value * 4] = int8_t(value);
++                }
++                return values;
++            }();
++
++            for (size_t input_row = 0; input_row < input_rows; ++input_row) {
++                uint8_t * work = static_cast<uint8_t *>(params->wdata) + input_row * stride;
++                auto * q8 = reinterpret_cast<block_q8_K *>(work);
++                const int8_t * values = reinterpret_cast<int8_t *>(q8 + block_count);
++                const int32_t * sums = reinterpret_cast<const int32_t *>(values + block_count * QK_K);
++                const float * scales = reinterpret_cast<const float *>(sums + block_count * groups);
++                juno_q2_k_sme2_args args{
++                    reinterpret_cast<float *>(static_cast<uint8_t *>(op->data) + input_row * op->nb[1]) +
++                        first_tile * tile_rows,
++                    values,
++                    sums,
++                    scales,
++                    q2 + first_tile * block_count * groups * q2_group_bytes,
++                    metadata + first_tile * block_count * groups * tile_rows,
++                    lut.data(),
++                    d + first_tile * block_count * tile_rows,
++                    dmin + first_tile * block_count * tile_rows,
++                    (last_tile - first_tile) * tile_rows,
++                    block_count,
++                };
++                std::memset(args.dst, 0, args.rows * sizeof(float));
++                juno_q2_k_sme2(&args);
++            }
++
++            static std::atomic<bool> receipt{false};
++            if (std::getenv("GGML_JUNO_RECEIPT") && !receipt.exchange(true)) {
++                std::fprintf(stderr, "compute: executed Juno Q2_K SME2 kernel\n");
++            }
++        }
++        ggml_barrier(params->threadpool);
++        return true;
++    }
++
++    int repack(ggml_tensor * tensor, const void * data, size_t data_size) override {
++        if (data_size != ggml_nbytes(tensor) || tensor->ne[0] % QK_K || tensor->ne[1] % tile_rows) {
++            return -1;
++        }
++
++        uint8_t * packed = static_cast<uint8_t *>(tensor->data);
++        uint8_t * q2 = packed;
++        uint8_t * metadata = q2 + q2_bytes(tensor);
++        uint16_t * d = reinterpret_cast<uint16_t *>(metadata + metadata_bytes(tensor));
++        uint16_t * dmin = d + scale_count(tensor);
++        const int result = juno_q2_k_sme2_pack(
++            q2,
++            metadata,
++            d,
++            dmin,
++            static_cast<const uint8_t *>(data),
++            tensor->ne[1],
++            blocks(tensor));
++        return result;
++    }
++};
++#endif
++
++#if defined(GGML_JUNO_IQ2_S_SME2)
++class iq2_s_sme2_tensor_traits final : public tensor_traits_base {
++    static constexpr size_t tile_rows = 64;
++    static constexpr size_t groups = 8;
++    static constexpr size_t magnitude_half_bytes = 256;
++    static constexpr size_t sign_half_bytes = 128;
++
++    static size_t blocks(const ggml_tensor * tensor) {
++        return tensor->ne[0] / QK_K;
++    }
++
++    static size_t tiles(const ggml_tensor * tensor) {
++        return tensor->ne[1] / tile_rows;
++    }
++
++    static size_t magnitude_bytes(const ggml_tensor * tensor) {
++        return tiles(tensor) * blocks(tensor) * groups * 2 * magnitude_half_bytes;
++    }
++
++    static size_t scale_bytes(const ggml_tensor * tensor) {
++        return tiles(tensor) * blocks(tensor) * groups * 2 * tile_rows;
++    }
++
++    static size_t sign_bytes(const ggml_tensor * tensor) {
++        return tiles(tensor) * blocks(tensor) * groups * 2 * sign_half_bytes;
++    }
++
++    static size_t scale_count(const ggml_tensor * tensor) {
++        return tiles(tensor) * blocks(tensor) * tile_rows;
++    }
++
++    static size_t work_stride(const ggml_tensor * op) {
++        const size_t block_count = blocks(op->src[0]);
++        return GGML_PAD(
++            block_count * sizeof(block_q8_K) + block_count * QK_K + block_count * sizeof(float),
++            64);
++    }
++
++    size_t repack_size(const ggml_tensor * tensor) const override {
++        return size_t(tensor->ne[0] / QK_K) * size_t(tensor->ne[1]) * 114;
++    }
++
++    bool work_size(int, const ggml_tensor * op, size_t & size) override {
++        if (op->op != GGML_OP_MUL_MAT || op->src[1]->type != GGML_TYPE_F32) {
++            return false;
++        }
++        size = work_stride(op) * ggml_nrows(op->src[1]);
++        return true;
++    }
++
++    bool compute_forward(ggml_compute_params * params, ggml_tensor * op) override {
++        if (op->op != GGML_OP_MUL_MAT || op->src[1]->type != GGML_TYPE_F32) {
++            return false;
++        }
++
++        const ggml_tensor * weights = op->src[0];
++        const ggml_tensor * input = op->src[1];
++        const size_t block_count = blocks(weights);
++        const size_t input_rows = ggml_nrows(input);
++        const size_t stride = work_stride(op);
++        const ggml_from_float_t quantize = ggml_get_type_traits_cpu(GGML_TYPE_Q8_K)->from_float;
++
++        for (size_t input_row = params->ith; input_row < input_rows; input_row += params->nth) {
++            uint8_t * work = static_cast<uint8_t *>(params->wdata) + input_row * stride;
++            auto * q8 = reinterpret_cast<block_q8_K *>(work);
++            int8_t * values = reinterpret_cast<int8_t *>(q8 + block_count);
++            float * scales = reinterpret_cast<float *>(values + block_count * QK_K);
++            const float * source = reinterpret_cast<const float *>(
++                static_cast<const uint8_t *>(input->data) + input_row * input->nb[1]);
++
++            quantize(source, q8, weights->ne[0]);
++            for (size_t block = 0; block < block_count; ++block) {
++                std::memcpy(values + block * QK_K, q8[block].qs, QK_K);
++                scales[block] = q8[block].d * 0.125f;
++            }
++        }
++        ggml_barrier(params->threadpool);
++
++        const size_t first_tile = tiles(weights) * params->ith / params->nth;
++        const size_t last_tile = tiles(weights) * (params->ith + 1) / params->nth;
++        if (first_tile < last_tile) {
++            const uint8_t * packed = static_cast<const uint8_t *>(weights->data);
++            const uint8_t * magnitudes = packed;
++            const uint8_t * scales = magnitudes + magnitude_bytes(weights);
++            const uint8_t * signs = scales + scale_bytes(weights);
++            const uint16_t * d = reinterpret_cast<const uint16_t *>(signs + sign_bytes(weights));
++            alignas(64) static const std::array<int8_t, 64> lut = [] {
++                std::array<int8_t, 64> values{};
++                values[0] = 8;
++                values[4] = 25;
++                values[8] = 43;
++                return values;
++            }();
++
++            for (size_t input_row = 0; input_row < input_rows; ++input_row) {
++                uint8_t * work = static_cast<uint8_t *>(params->wdata) + input_row * stride;
++                auto * q8 = reinterpret_cast<block_q8_K *>(work);
++                const int8_t * values = reinterpret_cast<int8_t *>(q8 + block_count);
++                const float * input_scales = reinterpret_cast<const float *>(values + block_count * QK_K);
++                juno_iq2_s_sme2_args args{
++                    reinterpret_cast<float *>(static_cast<uint8_t *>(op->data) + input_row * op->nb[1]) +
++                        first_tile * tile_rows,
++                    values,
++                    input_scales,
++                    magnitudes + first_tile * block_count * groups * 2 * magnitude_half_bytes,
++                    scales + first_tile * block_count * groups * 2 * tile_rows,
++                    signs + first_tile * block_count * groups * 2 * sign_half_bytes,
++                    lut.data(),
++                    d + first_tile * block_count * tile_rows,
++                    (last_tile - first_tile) * tile_rows,
++                    block_count,
++                };
++                std::memset(args.dst, 0, args.rows * sizeof(float));
++                juno_iq2_s_sme2(&args);
++            }
++
++            static std::atomic<bool> receipt{false};
++            if (std::getenv("GGML_JUNO_RECEIPT") && !receipt.exchange(true)) {
++                std::fprintf(stderr, "compute: executed Juno IQ2_S SME2 kernel\n");
++            }
++        }
++        ggml_barrier(params->threadpool);
++        return true;
++    }
++
++    int repack(ggml_tensor * tensor, const void * data, size_t data_size) override {
++        if (data_size != ggml_nbytes(tensor) || tensor->ne[0] % QK_K || tensor->ne[1] % tile_rows) {
++            return -1;
++        }
++
++        uint8_t * packed = static_cast<uint8_t *>(tensor->data);
++        uint8_t * magnitudes = packed;
++        uint8_t * scales = magnitudes + magnitude_bytes(tensor);
++        uint8_t * signs = scales + scale_bytes(tensor);
++        uint16_t * d = reinterpret_cast<uint16_t *>(signs + sign_bytes(tensor));
++        return juno_iq2_s_sme2_pack(
++            magnitudes,
++            scales,
++            signs,
++            d,
++            static_cast<const uint8_t *>(data),
++            iq2s_grid,
++            tensor->ne[1],
++            blocks(tensor));
++    }
++};
++#endif
++
+ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PARAM_TYPE> class tensor_traits : public tensor_traits_base {
+ 
+     bool work_size(int /* n_threads */, const struct ggml_tensor * op, size_t & size) override {
+@@ -4526,6 +4837,26 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+ }  // namespace ggml::cpu::repack
+ 
+ static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(const struct ggml_tensor * cur) {
++#if defined(GGML_JUNO_Q2_SME2)
++    static ggml::cpu::repack::q2_k_sme2_tensor_traits q2_k_sme2;
++    const char * q2_k_setting = std::getenv("GGML_JUNO_Q2_K");
++    if (cur->type == GGML_TYPE_Q2_K && cur->ne[0] % QK_K == 0 && cur->ne[1] % 64 == 0 &&
++        cur->ne[2] == 1 && juno_sme2_available() && juno_sme_vector_length() == 64 &&
++        (!q2_k_setting || std::strcmp(q2_k_setting, "0") != 0)) {
++        return &q2_k_sme2;
++    }
++#endif
++
++#if defined(GGML_JUNO_IQ2_S_SME2)
++    static ggml::cpu::repack::iq2_s_sme2_tensor_traits iq2_s_sme2;
++    const char * iq2_s_setting = std::getenv("GGML_JUNO_IQ2_S");
++    if (cur->type == GGML_TYPE_IQ2_S && cur->ne[0] % QK_K == 0 && cur->ne[1] % 64 == 0 &&
++        cur->ne[2] == 1 && juno_sme2_available() && juno_sme_vector_length() == 64 &&
++        (!iq2_s_setting || std::strcmp(iq2_s_setting, "0") != 0)) {
++        return &iq2_s_sme2;
++    }
++#endif
++
+     // instance for Q4
+     static const ggml::cpu::repack::tensor_traits<block_q4_0, 4, 4, GGML_TYPE_Q8_0> q4_0_4x4_q8_0;
+     static const ggml::cpu::repack::tensor_traits<block_q4_0, 8, 4, GGML_TYPE_Q8_0> q4_0_4x8_q8_0;
+@@ -4769,6 +5100,14 @@ static size_t ggml_backend_cpu_repack_buffer_type_get_alignment(ggml_backend_buf
+     GGML_UNUSED(buft);
+ }
+ 
++static size_t ggml_backend_cpu_repack_buffer_type_get_alloc_size(
++        ggml_backend_buffer_type_t buft, const ggml_tensor * tensor) {
++    const auto * traits = static_cast<const ggml::cpu::repack::tensor_traits_base *>(
++        ggml_repack_get_optimal_repack_type(tensor));
++    GGML_UNUSED(buft);
++    return traits ? traits->repack_size(tensor) : ggml_nbytes(tensor);
++}
++
+ namespace ggml::cpu::repack {
+ class extra_buffer_type : ggml::cpu::extra_buffer_type {
+     bool supports_op(ggml_backend_dev_t, const struct ggml_tensor * op) override {
+@@ -4825,7 +5164,7 @@ ggml_backend_buffer_type_t ggml_backend_cpu_repack_buffer_type(void) {
+                            /* .alloc_buffer     = */ ggml_backend_cpu_repack_buffer_type_alloc_buffer,
+                            /* .get_alignment    = */ ggml_backend_cpu_repack_buffer_type_get_alignment,
+                            /* .get_max_size     = */ nullptr,  // defaults to SIZE_MAX
+-                           /* .get_alloc_size   = */ nullptr,  // defaults to ggml_nbytes
++                           /* .get_alloc_size   = */ ggml_backend_cpu_repack_buffer_type_get_alloc_size,
+                            /* .is_host          = */ nullptr,
+                            },
+         /* .device  = */ ggml_backend_reg_dev_get(ggml_backend_cpu_reg(), 0),
