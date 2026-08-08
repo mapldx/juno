@@ -1,0 +1,31 @@
+#ifndef JUNO_Q2_K_SME2_H
+#define JUNO_Q2_K_SME2_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct juno_q2_k_sme2_args {
+    float * dst;
+    const int8_t * lhs_values;
+    const int32_t * lhs_sums;
+    const float * lhs_scales;
+    const uint8_t * rhs_q2;
+    const uint8_t * rhs_metadata;
+    const int8_t * lut;
+    const uint16_t * rhs_d;
+    const uint16_t * rhs_dmin;
+    size_t rows;
+    size_t blocks;
+};
+
+void juno_q2_k_sme2(const struct juno_q2_k_sme2_args * args);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
