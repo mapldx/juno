@@ -10,8 +10,6 @@
 
 namespace {
 
-constexpr size_t rows = 128;
-constexpr size_t blocks = 2;
 constexpr size_t groups = 16;
 constexpr size_t group_size = 16;
 constexpr size_t tile_rows = 64;
@@ -26,28 +24,26 @@ struct q2_k_block {
 
 static_assert(sizeof(q2_k_block) == 84);
 
-int8_t lhs_value(size_t block, size_t x) {
-    return int8_t((block * 17 + x * 11 + 5) % 255 - 127);
+int8_t lhs_value(size_t block, size_t x, size_t variant) {
+    return int8_t((block * 17 + x * 11 + variant * 23 + 5) % 255 - 127);
 }
 
-uint8_t q2_value(size_t row, size_t block, size_t x) {
-    return uint8_t((row * 29 + block * 3 + x * 7) & 3);
+uint8_t q2_value(size_t row, size_t block, size_t x, size_t variant) {
+    return uint8_t((row * 29 + block * 3 + x * 7 + variant) & 3);
 }
 
-uint8_t scale(size_t row, size_t block, size_t group) {
-    return uint8_t(1 + (row * 3 + block * 5 + group * 7) % 15);
+uint8_t scale(size_t row, size_t block, size_t group, size_t variant) {
+    return uint8_t((row * 3 + block * 5 + group * 7 + variant * 11) % 16);
 }
 
-uint8_t minimum(size_t row, size_t block, size_t group) {
-    return uint8_t((row * 11 + block * 7 + group * 13) % 16);
+uint8_t minimum(size_t row, size_t block, size_t group, size_t variant) {
+    return uint8_t((row * 11 + block * 7 + group * 13 + variant * 5) % 16);
 }
 
-}
-
-int main() {
+double run_case(size_t rows, size_t blocks, size_t variant) {
     std::vector<int8_t> lhs(blocks * 256);
-    std::array<int32_t, blocks * groups> lhs_sums{};
-    std::array<float, blocks> lhs_scales{};
+    std::vector<int32_t> lhs_sums(blocks * groups);
+    std::vector<float> lhs_scales(blocks);
     std::vector<q2_k_block> source(rows * blocks);
     std::vector<uint8_t> q2((rows / tile_rows) * blocks * groups * q2_group_bytes);
     std::vector<uint8_t> metadata(rows * blocks * groups);
@@ -59,30 +55,31 @@ int main() {
         lut[value * 4] = int8_t(value);
     }
     for (size_t block = 0; block < blocks; ++block) {
-        lhs_scales[block] = 0.001f * float(block + 1);
+        lhs_scales[block] = 0.001f * float(block + variant + 1);
         for (size_t group = 0; group < groups; ++group) {
             for (size_t x = 0; x < group_size; ++x) {
                 const size_t k = group * group_size + x;
-                lhs[block * 256 + k] = lhs_value(block, k);
+                lhs[block * 256 + k] = lhs_value(block, k, variant);
                 lhs_sums[block * groups + group] += lhs[block * 256 + k];
             }
             for (size_t row = 0; row < rows; ++row) {
                 q2_k_block & source_block = source[row * blocks + block];
                 source_block.scales[group] = uint8_t(
-                    scale(row, block, group) | (minimum(row, block, group) << 4));
+                    scale(row, block, group, variant) |
+                    (minimum(row, block, group, variant) << 4));
                 for (size_t x = 0; x < group_size; ++x) {
                     const size_t native_base = (group / 8) * 32 + (group % 2) * 16;
                     const int shift = int((group % 8) / 2) * 2;
                     source_block.qs[native_base + x] |=
-                        uint8_t(q2_value(row, block, group * group_size + x) << shift);
+                        uint8_t(q2_value(row, block, group * group_size + x, variant) << shift);
                 }
             }
         }
     }
     for (size_t row = 0; row < rows; ++row) {
         for (size_t block = 0; block < blocks; ++block) {
-            const __fp16 row_d = 0.0005f * float(1 + (row + block * 7) % 23);
-            const __fp16 row_dmin = 0.0003f * float(1 + (row * 3 + block * 5) % 19);
+            const __fp16 row_d = 0.0005f * float(1 + (row + block * 7 + variant * 3) % 23);
+            const __fp16 row_dmin = 0.0003f * float(1 + (row * 3 + block * 5 + variant * 7) % 19);
             std::memcpy(&source[row * blocks + block].d, &row_d, sizeof(row_d));
             std::memcpy(&source[row * blocks + block].dmin, &row_dmin, sizeof(row_dmin));
         }
@@ -110,10 +107,11 @@ int main() {
                 int32_t dot = 0;
                 for (size_t x = 0; x < group_size; ++x) {
                     const size_t k = group * group_size + x;
-                    dot += int32_t(lhs_value(block, k)) * int32_t(q2_value(row, block, k));
+                    dot += int32_t(lhs_value(block, k, variant)) * int32_t(q2_value(row, block, k, variant));
                 }
-                dot_sum += dot * int32_t(scale(row, block, group));
-                min_sum += lhs_sums[block * groups + group] * int32_t(minimum(row, block, group));
+                dot_sum += dot * int32_t(scale(row, block, group, variant));
+                min_sum += lhs_sums[block * groups + group] *
+                    int32_t(minimum(row, block, group, variant));
             }
             __fp16 row_d;
             __fp16 row_dmin;
@@ -124,6 +122,25 @@ int main() {
         }
         const double error = std::abs(double(actual[row] - expected));
         max_relative_error = std::max(max_relative_error, error / std::max(1.0, std::abs(double(expected))));
+    }
+
+    return max_relative_error;
+}
+
+}
+
+int main() {
+    double max_relative_error = 0.0;
+    for (size_t variant = 0; variant < 4; ++variant) {
+        max_relative_error = std::max(max_relative_error, run_case(64 * (variant + 1), variant + 1, variant));
+    }
+
+    std::array<uint8_t, 84> source{};
+    std::array<uint8_t, 64> q2{};
+    std::array<uint8_t, 16> metadata{};
+    std::array<uint16_t, 1> d{}, dmin{};
+    if (juno_q2_k_sme2_pack(q2.data(), metadata.data(), d.data(), dmin.data(), source.data(), 1, 1) == 0) {
+        return 1;
     }
 
     std::printf("max relative error: %.9g\n", max_relative_error);
