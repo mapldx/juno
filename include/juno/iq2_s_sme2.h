@@ -21,6 +21,16 @@ struct juno_iq2_s_sme2_args {
     size_t blocks;
 };
 
+int juno_iq2_s_sme2_pack(
+    uint8_t * magnitudes,
+    uint8_t * scales,
+    uint8_t * signs,
+    uint16_t * d,
+    const uint8_t * source,
+    const uint64_t * codebook,
+    size_t rows,
+    size_t blocks);
+
 void juno_iq2_s_sme2(const struct juno_iq2_s_sme2_args * args);
 
 #ifdef __cplusplus

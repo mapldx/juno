@@ -8,7 +8,9 @@ target_include_directories(juno-q2-k-sme2 PUBLIC include)
 target_compile_options(juno-q2-k-sme2 PRIVATE
   -mcpu=native+dotprod+i8mm+nosve+sme+sve+sve2+sme2+fp16)
 
-add_library(juno-iq2-s-sme2 OBJECT src/iq2_s_sme2.c)
+add_library(juno-iq2-s-sme2 OBJECT
+  src/iq2_s_pack.c
+  src/iq2_s_sme2.c)
 target_include_directories(juno-iq2-s-sme2 PUBLIC include)
 target_compile_options(juno-iq2-s-sme2 PRIVATE
   -mcpu=native+dotprod+i8mm+nosve+sme+sve+sve2+sme2+fp16)
