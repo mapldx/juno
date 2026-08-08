@@ -22,6 +22,22 @@ struct juno_q2_k_sme2_args {
     size_t blocks;
 };
 
+struct juno_q2_k_block {
+    uint8_t scales[16];
+    uint8_t qs[64];
+    uint16_t d;
+    uint16_t dmin;
+};
+
+int juno_q2_k_sme2_pack(
+    uint8_t * q2,
+    uint8_t * metadata,
+    uint16_t * d,
+    uint16_t * dmin,
+    const struct juno_q2_k_block * source,
+    size_t rows,
+    size_t blocks);
+
 void juno_q2_k_sme2(const struct juno_q2_k_sme2_args * args);
 
 #ifdef __cplusplus

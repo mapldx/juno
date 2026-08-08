@@ -1,7 +1,9 @@
 cmake_minimum_required(VERSION 3.20)
 project(juno LANGUAGES C CXX)
 
-add_library(juno-q2-k-sme2 OBJECT src/q2_k_sme2.c)
+add_library(juno-q2-k-sme2 OBJECT
+  src/q2_k_pack.c
+  src/q2_k_sme2.c)
 target_include_directories(juno-q2-k-sme2 PUBLIC include)
 target_compile_options(juno-q2-k-sme2 PRIVATE
   -mcpu=native+dotprod+i8mm+nosve+sme+sve+sve2+sme2+fp16)
