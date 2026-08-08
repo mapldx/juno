@@ -8,3 +8,10 @@ cmake -S vendor/llama.cpp -B build-reference -DCMAKE_BUILD_TYPE=Release \
   -DGGML_METAL=OFF -DGGML_ACCELERATE=OFF -DGGML_BLAS=OFF \
   -DGGML_CPU_KLEIDIAI=OFF
 cmake --build build-reference -j 10 --target llama-bench
+
+git -C vendor/llama.cpp apply ../../patches/llama-q2-k-sme2.patch
+
+cmake -S vendor/llama.cpp -B build-juno-llama -DCMAKE_BUILD_TYPE=Release \
+  -DGGML_METAL=OFF -DGGML_ACCELERATE=OFF -DGGML_BLAS=OFF \
+  -DGGML_CPU_KLEIDIAI=ON
+cmake --build build-juno-llama -j 10 --target llama-cli llama-bench

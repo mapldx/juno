@@ -17,6 +17,15 @@ constexpr size_t group_size = 16;
 constexpr size_t tile_rows = 64;
 constexpr size_t q2_group_bytes = tile_rows * group_size / 4;
 
+struct q2_k_block {
+    uint8_t scales[16];
+    uint8_t qs[64];
+    uint16_t d;
+    uint16_t dmin;
+};
+
+static_assert(sizeof(q2_k_block) == 84);
+
 int8_t lhs_value(size_t block, size_t x) {
     return int8_t((block * 17 + x * 11 + 5) % 255 - 127);
 }
@@ -39,7 +48,7 @@ int main() {
     std::vector<int8_t> lhs(blocks * 256);
     std::array<int32_t, blocks * groups> lhs_sums{};
     std::array<float, blocks> lhs_scales{};
-    std::vector<juno_q2_k_block> source(rows * blocks);
+    std::vector<q2_k_block> source(rows * blocks);
     std::vector<uint8_t> q2((rows / tile_rows) * blocks * groups * q2_group_bytes);
     std::vector<uint8_t> metadata(rows * blocks * groups);
     std::vector<uint16_t> d(rows * blocks), dmin(rows * blocks);
@@ -58,7 +67,7 @@ int main() {
                 lhs_sums[block * groups + group] += lhs[block * 256 + k];
             }
             for (size_t row = 0; row < rows; ++row) {
-                juno_q2_k_block & source_block = source[row * blocks + block];
+                q2_k_block & source_block = source[row * blocks + block];
                 source_block.scales[group] = uint8_t(
                     scale(row, block, group) | (minimum(row, block, group) << 4));
                 for (size_t x = 0; x < group_size; ++x) {
@@ -79,7 +88,9 @@ int main() {
         }
     }
 
-    if (juno_q2_k_sme2_pack(q2.data(), metadata.data(), d.data(), dmin.data(), source.data(), rows, blocks) != 0) {
+    if (juno_q2_k_sme2_pack(
+            q2.data(), metadata.data(), d.data(), dmin.data(),
+            reinterpret_cast<const uint8_t *>(source.data()), rows, blocks) != 0) {
         return 1;
     }
 
