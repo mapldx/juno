@@ -1,10 +1,3 @@
-//
-//  JunoApp.swift
-//  Juno
-//
-//  Created by Zachary Sy on 8/8/26.
-//
-
 import SwiftUI
 
 @main
@@ -13,5 +6,6 @@ struct JunoApp: App {
         WindowGroup {
             ContentView()
         }
+        .defaultSize(width: 720, height: 460)
     }
 }
