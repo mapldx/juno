@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -118,10 +119,15 @@ double run_case(size_t rows, size_t blocks, size_t variant) {
             __fp16 row_dmin;
             std::memcpy(&row_d, &source[row * blocks + block].d, sizeof(row_d));
             std::memcpy(&row_dmin, &source[row * blocks + block].dmin, sizeof(row_dmin));
-            expected += lhs_scales[block] *
-                (float(dot_sum) * float(row_d) - float(min_sum) * float(row_dmin));
+            const float d = lhs_scales[block] * float(row_d);
+            const float dmin = lhs_scales[block] * float(row_dmin);
+            expected = std::fma(-float(min_sum), dmin, expected);
+            expected = std::fma(float(dot_sum), d, expected);
         }
         const double error = std::abs(double(actual[row] - expected));
+        if (error != 0) {
+            return std::numeric_limits<double>::infinity();
+        }
         max_relative_error = std::max(max_relative_error, error / std::max(1.0, std::abs(double(expected))));
     }
 
@@ -145,5 +151,5 @@ int main() {
     }
 
     std::printf("max relative error: %.9g\n", max_relative_error);
-    return max_relative_error < 1e-5 ? 0 : 1;
+    return max_relative_error == 0 ? 0 : 1;
 }

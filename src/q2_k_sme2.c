@@ -121,14 +121,14 @@ void juno_q2_k_sme2(const struct juno_q2_k_sme2_args * args) {
             svfloat32_t out1 = svld1_f32(pg32, dst + 16);
             svfloat32_t out2 = svld1_f32(pg32, dst + 32);
             svfloat32_t out3 = svld1_f32(pg32, dst + 48);
-            out0 = svmla_f32_x(pg32, out0, svcvt_f32_s32_x(pg32, dot0), d0);
-            out1 = svmla_f32_x(pg32, out1, svcvt_f32_s32_x(pg32, dot1), d1);
-            out2 = svmla_f32_x(pg32, out2, svcvt_f32_s32_x(pg32, dot2), d2);
-            out3 = svmla_f32_x(pg32, out3, svcvt_f32_s32_x(pg32, dot3), d3);
             out0 = svmls_f32_x(pg32, out0, svcvt_f32_s32_x(pg32, min0), dm0);
             out1 = svmls_f32_x(pg32, out1, svcvt_f32_s32_x(pg32, min1), dm1);
             out2 = svmls_f32_x(pg32, out2, svcvt_f32_s32_x(pg32, min2), dm2);
             out3 = svmls_f32_x(pg32, out3, svcvt_f32_s32_x(pg32, min3), dm3);
+            out0 = svmla_f32_x(pg32, out0, svcvt_f32_s32_x(pg32, dot0), d0);
+            out1 = svmla_f32_x(pg32, out1, svcvt_f32_s32_x(pg32, dot1), d1);
+            out2 = svmla_f32_x(pg32, out2, svcvt_f32_s32_x(pg32, dot2), d2);
+            out3 = svmla_f32_x(pg32, out3, svcvt_f32_s32_x(pg32, dot3), d3);
             svst1_f32(pg32, dst + 0, out0);
             svst1_f32(pg32, dst + 16, out1);
             svst1_f32(pg32, dst + 32, out2);
