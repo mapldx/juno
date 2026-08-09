@@ -6,6 +6,6 @@ struct JunoApp: App {
         WindowGroup {
             ContentView()
         }
-        .defaultSize(width: 720, height: 460)
+        .defaultSize(width: 900, height: 620)
     }
 }

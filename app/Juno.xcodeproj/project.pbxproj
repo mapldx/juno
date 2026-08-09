@@ -6,8 +6,28 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		A10000000000000000000002 /* libjuno-runtime.dylib in Frameworks */ = {isa = PBXBuildFile; fileRef = A10000000000000000000001 /* libjuno-runtime.dylib */; };
+		A10000000000000000000003 /* libjuno-runtime.dylib in Embed Libraries */ = {isa = PBXBuildFile; fileRef = A10000000000000000000001 /* libjuno-runtime.dylib */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A10000000000000000000004 /* Embed Libraries */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				A10000000000000000000003 /* libjuno-runtime.dylib in Embed Libraries */,
+			);
+			name = "Embed Libraries";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
 		3BEB2F0530280BE400B5D82B /* Juno.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Juno.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000001 /* libjuno-runtime.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; name = "libjuno-runtime.dylib"; path = "../build-juno-runtime/libjuno-runtime.dylib"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -23,6 +43,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000000000000000000002 /* libjuno-runtime.dylib in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -33,6 +54,7 @@
 			isa = PBXGroup;
 			children = (
 				3BEB2F0730280BE400B5D82B /* Juno */,
+				A10000000000000000000001 /* libjuno-runtime.dylib */,
 				3BEB2F0630280BE400B5D82B /* Products */,
 			);
 			sourceTree = "<group>";
@@ -54,6 +76,7 @@
 			buildPhases = (
 				3BEB2F0130280BE400B5D82B /* Sources */,
 				3BEB2F0230280BE400B5D82B /* Frameworks */,
+				A10000000000000000000004 /* Embed Libraries */,
 				3BEB2F0330280BE400B5D82B /* Resources */,
 			);
 			buildRules = (
@@ -257,18 +280,14 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/../include";
-				LIBRARY_SEARCH_PATHS = "$(PROJECT_DIR)/../build-juno-llama/ggml/src";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
+				LIBRARY_SEARCH_PATHS = "$(PROJECT_DIR)/../build-juno-runtime";
 				MARKETING_VERSION = 1.0;
-				OTHER_LDFLAGS = (
-					"$(inherited)",
-					"-lggml-cpu",
-				);
 				PRODUCT_BUNDLE_IDENTIFIER = systems.zachary.Juno;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -291,18 +310,14 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/../include";
-				LIBRARY_SEARCH_PATHS = "$(PROJECT_DIR)/../build-juno-llama/ggml/src";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
+				LIBRARY_SEARCH_PATHS = "$(PROJECT_DIR)/../build-juno-runtime";
 				MARKETING_VERSION = 1.0;
-				OTHER_LDFLAGS = (
-					"$(inherited)",
-					"-lggml-cpu",
-				);
 				PRODUCT_BUNDLE_IDENTIFIER = systems.zachary.Juno;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
