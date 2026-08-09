@@ -3,6 +3,7 @@ import Foundation
 
 struct BenchmarkRun: Sendable {
     let generatedTokens: Int32
+    let responseTokens: Int32
     let tokensPerSecond: Double
     let elapsedSeconds: Double
     let dispatchCount: UInt64
@@ -54,6 +55,7 @@ enum BenchmarkError: LocalizedError {
 enum BenchmarkRunner {
     private static let quickGeneratedTokens: Int32 = 64
     private static let energyGeneratedTokens: Int32 = 128
+    private static let responseMaximumTokens: Int32 = 128
     static let prompt = """
     Complete this story:
 
@@ -122,7 +124,33 @@ enum BenchmarkRunner {
             juno_model_free(model)
         }
 
-        var output = [CChar](repeating: 0, count: 32_768)
+        var responseOutput = [CChar](repeating: 0, count: 32_768)
+        var responseResult = juno_benchmark_result(
+            prompt_tokens: 0,
+            generated_tokens: 0,
+            elapsed_seconds: 0,
+            tokens_per_second: 0,
+            dispatch_count: 0,
+            output_bytes: 0
+        )
+        let responseStatus = prompt.withCString { prompt in
+            responseOutput.withUnsafeMutableBufferPointer { output in
+                juno_model_generate(
+                    model,
+                    prompt,
+                    responseMaximumTokens,
+                    1,
+                    output.baseAddress,
+                    output.count,
+                    &responseResult
+                )
+            }
+        }
+        guard responseStatus == 0 else {
+            throw BenchmarkError.generationFailed(responseStatus)
+        }
+
+        var benchmarkOutput = [CChar](repeating: 0, count: 32_768)
         var result = juno_benchmark_result(
             prompt_tokens: 0,
             generated_tokens: 0,
@@ -133,7 +161,7 @@ enum BenchmarkRunner {
         )
         let startedAt = Date()
         let status = prompt.withCString { prompt in
-            output.withUnsafeMutableBufferPointer { output in
+            benchmarkOutput.withUnsafeMutableBufferPointer { output in
                 juno_model_benchmark(
                     model,
                     prompt,
@@ -150,7 +178,7 @@ enum BenchmarkRunner {
             throw BenchmarkError.generationFailed(status)
         }
 
-        let response = output.withUnsafeBufferPointer {
+        let response = responseOutput.withUnsafeBufferPointer {
             String(cString: $0.baseAddress!)
         }
         let digest = SHA256.hash(data: Data(response.utf8))
@@ -159,6 +187,7 @@ enum BenchmarkRunner {
 
         return BenchmarkRun(
             generatedTokens: result.generated_tokens,
+            responseTokens: responseResult.generated_tokens,
             tokensPerSecond: result.tokens_per_second,
             elapsedSeconds: result.elapsed_seconds,
             dispatchCount: result.dispatch_count,

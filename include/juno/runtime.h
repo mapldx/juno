@@ -23,6 +23,14 @@ struct juno_model * juno_model_load(const char * path, int accelerated);
 void juno_model_free(struct juno_model * model);
 uint64_t juno_model_size(const struct juno_model * model);
 int juno_model_description(const struct juno_model * model, char * buffer, size_t size);
+int juno_model_generate(
+    struct juno_model * model,
+    const char * prompt,
+    int32_t maximum_tokens,
+    int32_t threads,
+    char * output,
+    size_t output_capacity,
+    struct juno_benchmark_result * result);
 int juno_model_benchmark(
     struct juno_model * model,
     const char * prompt,

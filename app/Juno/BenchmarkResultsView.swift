@@ -114,7 +114,7 @@ struct BenchmarkResultsView: View {
     private func responseCard(_ title: String, run: BenchmarkRun) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text("\(title) · \(run.generatedTokens)-token limit")
+                Text("\(title) · \(run.responseTokens) tokens")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -125,7 +125,7 @@ struct BenchmarkResultsView: View {
                     .foregroundStyle(.tertiary)
             }
 
-            Text(run.response.trimmingCharacters(in: .whitespacesAndNewlines) + "…")
+            Text(run.response.trimmingCharacters(in: .whitespacesAndNewlines))
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }

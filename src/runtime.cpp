@@ -88,26 +88,55 @@ static int append_token_piece(const llama_vocab * vocab, llama_token token, std:
     return 0;
 }
 
-int juno_model_benchmark(
+static int format_prompt(const llama_model * model, const char * prompt, std::string & formatted) {
+    const char * chat_template = llama_model_chat_template(model, nullptr);
+    if (!chat_template) {
+        formatted = prompt;
+        return 0;
+    }
+
+    const llama_chat_message message{"user", prompt};
+    int32_t size = llama_chat_apply_template(chat_template, &message, 1, true, nullptr, 0);
+    if (size < 0) {
+        return -1;
+    }
+
+    std::vector<char> buffer(size);
+    size = llama_chat_apply_template(
+        chat_template, &message, 1, true, buffer.data(), static_cast<int32_t>(buffer.size()));
+    if (size < 0 || static_cast<size_t>(size) > buffer.size()) {
+        return -1;
+    }
+    formatted.assign(buffer.data(), size);
+    return 0;
+}
+
+static int run_model(
     struct juno_model * model,
     const char * prompt,
-    int32_t generated_tokens,
+    int32_t maximum_tokens,
     int32_t threads,
     char * output,
     size_t output_capacity,
-    struct juno_benchmark_result * result) {
-    if (!model || !prompt || generated_tokens <= 0 || threads <= 0 || !output || output_capacity == 0 || !result) {
+    struct juno_benchmark_result * result,
+    bool fixed_length) {
+    if (!model || !prompt || maximum_tokens <= 0 || threads <= 0 || !output || output_capacity == 0 || !result) {
         return -1;
     }
 
     const llama_vocab * vocab = llama_model_get_vocab(model->value);
-    const size_t prompt_bytes = std::strlen(prompt);
+    std::string formatted_prompt;
+    if (format_prompt(model->value, prompt, formatted_prompt) != 0) {
+        return -2;
+    }
+
+    const size_t prompt_bytes = formatted_prompt.size();
     if (prompt_bytes > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
         return -2;
     }
 
     const int32_t token_count = llama_tokenize(
-        vocab, prompt, static_cast<int32_t>(prompt_bytes), nullptr, 0, true, true);
+        vocab, formatted_prompt.data(), static_cast<int32_t>(prompt_bytes), nullptr, 0, true, true);
     if (token_count >= 0 || token_count == std::numeric_limits<int32_t>::min()) {
         return -2;
     }
@@ -115,7 +144,7 @@ int juno_model_benchmark(
     std::vector<llama_token> prompt_tokens(-token_count);
     const int32_t prompt_count = llama_tokenize(
         vocab,
-        prompt,
+        formatted_prompt.data(),
         static_cast<int32_t>(prompt_bytes),
         prompt_tokens.data(),
         static_cast<int32_t>(prompt_tokens.size()),
@@ -127,7 +156,7 @@ int juno_model_benchmark(
     prompt_tokens.resize(prompt_count);
 
     llama_context_params context_params = llama_context_default_params();
-    context_params.n_ctx = std::max<int32_t>(512, prompt_count + generated_tokens + 1);
+    context_params.n_ctx = std::max<int32_t>(512, prompt_count + maximum_tokens + 1);
     context_params.n_batch = prompt_count;
     context_params.n_ubatch = prompt_count;
     context_params.n_threads = threads;
@@ -147,16 +176,18 @@ int juno_model_benchmark(
         return -4;
     }
 
-    std::vector<llama_logit_bias> eog_biases;
-    const int32_t vocabulary_size = llama_vocab_n_tokens(vocab);
-    for (llama_token token = 0; token < vocabulary_size; ++token) {
-        if (llama_vocab_is_eog(vocab, token)) {
-            eog_biases.push_back({token, -std::numeric_limits<float>::infinity()});
+    if (fixed_length) {
+        std::vector<llama_logit_bias> eog_biases;
+        const int32_t vocabulary_size = llama_vocab_n_tokens(vocab);
+        for (llama_token token = 0; token < vocabulary_size; ++token) {
+            if (llama_vocab_is_eog(vocab, token)) {
+                eog_biases.push_back({token, -std::numeric_limits<float>::infinity()});
+            }
         }
-    }
-    if (!eog_biases.empty()) {
-        llama_sampler_chain_add(sampler, llama_sampler_init_logit_bias(
-            vocabulary_size, static_cast<int32_t>(eog_biases.size()), eog_biases.data()));
+        if (!eog_biases.empty()) {
+            llama_sampler_chain_add(sampler, llama_sampler_init_logit_bias(
+                vocabulary_size, static_cast<int32_t>(eog_biases.size()), eog_biases.data()));
+        }
     }
     llama_sampler_chain_add(sampler, llama_sampler_init_min_p(benchmark_min_p, 1));
     llama_sampler_chain_add(sampler, llama_sampler_init_temp(benchmark_temperature));
@@ -170,17 +201,22 @@ int juno_model_benchmark(
     }
 
     std::string response;
-    response.reserve(static_cast<size_t>(generated_tokens) * 4);
+    response.reserve(static_cast<size_t>(maximum_tokens) * 4);
     juno_sme2_reset_dispatch_count();
     const int64_t start = llama_time_us();
+    int32_t generated_tokens = 0;
 
-    for (int32_t index = 0; index < generated_tokens; ++index) {
+    for (int32_t index = 0; index < maximum_tokens; ++index) {
         llama_token token = llama_sampler_sample(sampler, context, -1);
+        if (!fixed_length && llama_vocab_is_eog(vocab, token)) {
+            break;
+        }
         if (append_token_piece(vocab, token, response) != 0) {
             llama_sampler_free(sampler);
             llama_free(context);
             return -6;
         }
+        ++generated_tokens;
         batch = llama_batch_get_one(&token, 1);
         if (llama_decode(context, batch) != 0) {
             llama_sampler_free(sampler);
@@ -201,13 +237,36 @@ int juno_model_benchmark(
     std::memcpy(output, response.data(), response.size());
     output[response.size()] = '\0';
     const double elapsed_seconds = static_cast<double>(end - start) / 1000000.0;
+    const double tokens_per_second = elapsed_seconds > 0 ? generated_tokens / elapsed_seconds : 0;
     *result = {
         prompt_count,
         generated_tokens,
         elapsed_seconds,
-        generated_tokens / elapsed_seconds,
+        tokens_per_second,
         dispatch_count,
         response.size(),
     };
     return 0;
+}
+
+int juno_model_generate(
+    struct juno_model * model,
+    const char * prompt,
+    int32_t maximum_tokens,
+    int32_t threads,
+    char * output,
+    size_t output_capacity,
+    struct juno_benchmark_result * result) {
+    return run_model(model, prompt, maximum_tokens, threads, output, output_capacity, result, false);
+}
+
+int juno_model_benchmark(
+    struct juno_model * model,
+    const char * prompt,
+    int32_t generated_tokens,
+    int32_t threads,
+    char * output,
+    size_t output_capacity,
+    struct juno_benchmark_result * result) {
+    return run_model(model, prompt, generated_tokens, threads, output, output_capacity, result, true);
 }
