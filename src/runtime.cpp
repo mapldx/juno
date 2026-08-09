@@ -1,15 +1,24 @@
 #include "juno/runtime.h"
+#include "juno/sme2.h"
 
 #include "ggml-backend.h"
 #include "llama.h"
 
+#include <algorithm>
+#include <cstring>
 #include <cstdlib>
+#include <limits>
 #include <mutex>
 #include <new>
+#include <string>
+#include <vector>
 
 struct juno_model {
     llama_model * value;
 };
+
+static void discard_log(ggml_log_level, const char *, void *) {
+}
 
 struct juno_model * juno_model_load(const char * path, int accelerated) {
     if (!path) {
@@ -17,7 +26,10 @@ struct juno_model * juno_model_load(const char * path, int accelerated) {
     }
 
     static std::once_flag backends;
-    std::call_once(backends, ggml_backend_load_all);
+    std::call_once(backends, [] {
+        llama_log_set(discard_log, nullptr);
+        ggml_backend_load_all();
+    });
 
     setenv("GGML_JUNO_Q2_K", accelerated ? "1" : "0", 1);
     setenv("GGML_JUNO_IQ2_S", accelerated ? "1" : "0", 1);
@@ -53,4 +65,143 @@ int juno_model_description(const struct juno_model * model, char * buffer, size_
         return -1;
     }
     return llama_model_desc(model->value, buffer, size);
+}
+
+static int append_token_piece(const llama_vocab * vocab, llama_token token, std::string & output) {
+    char buffer[128];
+    int32_t size = llama_token_to_piece(vocab, token, buffer, sizeof(buffer), 0, true);
+    if (size >= 0) {
+        output.append(buffer, size);
+        return 0;
+    }
+
+    std::vector<char> expanded(-size);
+    size = llama_token_to_piece(vocab, token, expanded.data(), expanded.size(), 0, true);
+    if (size < 0) {
+        return -1;
+    }
+    output.append(expanded.data(), size);
+    return 0;
+}
+
+int juno_model_benchmark(
+    struct juno_model * model,
+    const char * prompt,
+    int32_t generated_tokens,
+    int32_t threads,
+    char * output,
+    size_t output_capacity,
+    struct juno_benchmark_result * result) {
+    if (!model || !prompt || generated_tokens <= 0 || threads <= 0 || !output || output_capacity == 0 || !result) {
+        return -1;
+    }
+
+    const llama_vocab * vocab = llama_model_get_vocab(model->value);
+    const size_t prompt_bytes = std::strlen(prompt);
+    if (prompt_bytes > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+        return -2;
+    }
+
+    const int32_t token_count = llama_tokenize(
+        vocab, prompt, static_cast<int32_t>(prompt_bytes), nullptr, 0, true, true);
+    if (token_count >= 0 || token_count == std::numeric_limits<int32_t>::min()) {
+        return -2;
+    }
+
+    std::vector<llama_token> prompt_tokens(-token_count);
+    const int32_t prompt_count = llama_tokenize(
+        vocab,
+        prompt,
+        static_cast<int32_t>(prompt_bytes),
+        prompt_tokens.data(),
+        static_cast<int32_t>(prompt_tokens.size()),
+        true,
+        true);
+    if (prompt_count <= 0) {
+        return -2;
+    }
+    prompt_tokens.resize(prompt_count);
+
+    llama_context_params context_params = llama_context_default_params();
+    context_params.n_ctx = std::max<int32_t>(512, prompt_count + generated_tokens + 1);
+    context_params.n_batch = prompt_count;
+    context_params.n_ubatch = prompt_count;
+    context_params.n_threads = threads;
+    context_params.n_threads_batch = threads;
+    context_params.no_perf = false;
+
+    llama_context * context = llama_init_from_model(model->value, context_params);
+    if (!context) {
+        return -3;
+    }
+
+    llama_sampler_chain_params sampler_params = llama_sampler_chain_default_params();
+    sampler_params.no_perf = false;
+    llama_sampler * sampler = llama_sampler_chain_init(sampler_params);
+    if (!sampler) {
+        llama_free(context);
+        return -4;
+    }
+
+    std::vector<llama_logit_bias> eog_biases;
+    const int32_t vocabulary_size = llama_vocab_n_tokens(vocab);
+    for (llama_token token = 0; token < vocabulary_size; ++token) {
+        if (llama_vocab_is_eog(vocab, token)) {
+            eog_biases.push_back({token, -std::numeric_limits<float>::infinity()});
+        }
+    }
+    if (!eog_biases.empty()) {
+        llama_sampler_chain_add(sampler, llama_sampler_init_logit_bias(
+            vocabulary_size, static_cast<int32_t>(eog_biases.size()), eog_biases.data()));
+    }
+    llama_sampler_chain_add(sampler, llama_sampler_init_greedy());
+
+    llama_batch batch = llama_batch_get_one(prompt_tokens.data(), prompt_count);
+    if (llama_decode(context, batch) != 0) {
+        llama_sampler_free(sampler);
+        llama_free(context);
+        return -5;
+    }
+
+    std::string response;
+    response.reserve(static_cast<size_t>(generated_tokens) * 4);
+    juno_sme2_reset_dispatch_count();
+    const int64_t start = llama_time_us();
+
+    for (int32_t index = 0; index < generated_tokens; ++index) {
+        llama_token token = llama_sampler_sample(sampler, context, -1);
+        if (append_token_piece(vocab, token, response) != 0) {
+            llama_sampler_free(sampler);
+            llama_free(context);
+            return -6;
+        }
+        batch = llama_batch_get_one(&token, 1);
+        if (llama_decode(context, batch) != 0) {
+            llama_sampler_free(sampler);
+            llama_free(context);
+            return -5;
+        }
+    }
+
+    const int64_t end = llama_time_us();
+    const uint64_t dispatch_count = juno_sme2_dispatch_count();
+    llama_sampler_free(sampler);
+    llama_free(context);
+
+    if (response.size() + 1 > output_capacity) {
+        return -7;
+    }
+
+    std::memcpy(output, response.data(), response.size());
+    output[response.size()] = '\0';
+    const double elapsed_seconds = static_cast<double>(end - start) / 1000000.0;
+    *result = {
+        prompt_count,
+        generated_tokens,
+        elapsed_seconds,
+        generated_tokens / elapsed_seconds,
+        dispatch_count,
+        response.size(),
+    };
+    return 0;
 }

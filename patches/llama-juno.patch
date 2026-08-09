@@ -51,7 +51,7 @@ index 9689ca3ce..900e6901b 100644
  #if defined(__GNUC__)
  #pragma GCC diagnostic ignored "-Woverlength-strings"
  #endif
-@@ -4152,9 +4168,306 @@ template <> void gemm<block_q2_K, 1, 16, GGML_TYPE_Q8_K>(int n, float * s, size_
+@@ -4152,9 +4168,308 @@ template <> void gemm<block_q2_K, 1, 16, GGML_TYPE_Q8_K>(int n, float * s, size_
  
  class tensor_traits_base : public ggml::cpu::tensor_traits {
    public:
@@ -173,6 +173,7 @@ index 9689ca3ce..900e6901b 100644
 +                };
 +                std::memset(args.dst, 0, args.rows * sizeof(float));
 +                juno_q2_k_sme2(&args);
++                juno_sme2_record_dispatch();
 +            }
 +
 +            static std::atomic<bool> receipt{false};
@@ -321,6 +322,7 @@ index 9689ca3ce..900e6901b 100644
 +                };
 +                std::memset(args.dst, 0, args.rows * sizeof(float));
 +                juno_iq2_s_sme2(&args);
++                juno_sme2_record_dispatch();
 +            }
 +
 +            static std::atomic<bool> receipt{false};
@@ -358,7 +360,7 @@ index 9689ca3ce..900e6901b 100644
  template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PARAM_TYPE> class tensor_traits : public tensor_traits_base {
  
      bool work_size(int /* n_threads */, const struct ggml_tensor * op, size_t & size) override {
-@@ -4526,6 +4839,26 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4526,6 +4841,26 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
  }  // namespace ggml::cpu::repack
  
  static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(const struct ggml_tensor * cur) {
@@ -385,7 +387,7 @@ index 9689ca3ce..900e6901b 100644
      // instance for Q4
      static const ggml::cpu::repack::tensor_traits<block_q4_0, 4, 4, GGML_TYPE_Q8_0> q4_0_4x4_q8_0;
      static const ggml::cpu::repack::tensor_traits<block_q4_0, 8, 4, GGML_TYPE_Q8_0> q4_0_4x8_q8_0;
-@@ -4769,6 +5102,14 @@ static size_t ggml_backend_cpu_repack_buffer_type_get_alignment(ggml_backend_buf
+@@ -4769,6 +5104,14 @@ static size_t ggml_backend_cpu_repack_buffer_type_get_alignment(ggml_backend_buf
      GGML_UNUSED(buft);
  }
  
@@ -400,7 +402,7 @@ index 9689ca3ce..900e6901b 100644
  namespace ggml::cpu::repack {
  class extra_buffer_type : ggml::cpu::extra_buffer_type {
      bool supports_op(ggml_backend_dev_t, const struct ggml_tensor * op) override {
-@@ -4825,7 +5166,7 @@ ggml_backend_buffer_type_t ggml_backend_cpu_repack_buffer_type(void) {
+@@ -4825,7 +5168,7 @@ ggml_backend_buffer_type_t ggml_backend_cpu_repack_buffer_type(void) {
                             /* .alloc_buffer     = */ ggml_backend_cpu_repack_buffer_type_alloc_buffer,
                             /* .get_alignment    = */ ggml_backend_cpu_repack_buffer_type_get_alignment,
                             /* .get_max_size     = */ nullptr,  // defaults to SIZE_MAX
