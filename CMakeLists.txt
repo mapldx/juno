@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(juno LANGUAGES C CXX)
 
+option(JUNO_BUILD_RUNTIME "Build the llama.cpp runtime" OFF)
+
 add_library(juno-sme2 OBJECT src/sme2.c)
 target_include_directories(juno-sme2 PUBLIC include)
 target_compile_options(juno-sme2 PRIVATE
@@ -37,3 +39,12 @@ add_executable(test-iq2-s-sme2
 target_include_directories(test-iq2-s-sme2 PRIVATE include)
 target_compile_features(test-iq2-s-sme2 PRIVATE cxx_std_17)
 add_test(NAME iq2-s-sme2 COMMAND test-iq2-s-sme2)
+
+if(JUNO_BUILD_RUNTIME)
+  add_subdirectory(vendor/llama.cpp EXCLUDE_FROM_ALL)
+
+  add_library(juno-runtime SHARED src/runtime.cpp)
+  target_include_directories(juno-runtime PUBLIC include)
+  target_link_libraries(juno-runtime PRIVATE llama)
+  target_compile_features(juno-runtime PRIVATE cxx_std_17)
+endif()
