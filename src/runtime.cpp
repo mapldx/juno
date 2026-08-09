@@ -17,6 +17,10 @@ struct juno_model {
     llama_model * value;
 };
 
+static constexpr float benchmark_min_p = 0.05f;
+static constexpr float benchmark_temperature = 0.8f;
+static constexpr uint32_t benchmark_seed = 42;
+
 static void discard_log(ggml_log_level, const char *, void *) {
 }
 
@@ -154,7 +158,9 @@ int juno_model_benchmark(
         llama_sampler_chain_add(sampler, llama_sampler_init_logit_bias(
             vocabulary_size, static_cast<int32_t>(eog_biases.size()), eog_biases.data()));
     }
-    llama_sampler_chain_add(sampler, llama_sampler_init_greedy());
+    llama_sampler_chain_add(sampler, llama_sampler_init_min_p(benchmark_min_p, 1));
+    llama_sampler_chain_add(sampler, llama_sampler_init_temp(benchmark_temperature));
+    llama_sampler_chain_add(sampler, llama_sampler_init_dist(benchmark_seed));
 
     llama_batch batch = llama_batch_get_one(prompt_tokens.data(), prompt_count);
     if (llama_decode(context, batch) != 0) {

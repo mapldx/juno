@@ -86,18 +86,17 @@ struct BenchmarkResultsView: View {
 
     private var proofLine: some View {
         HStack(spacing: 14) {
-            validationLabel(
-                passed: comparison.outputsMatch,
-                success: "Exact output match",
-                failure: "Output variation",
-                failureColor: .orange
+            Label(
+                comparison.outputsMatch ? "Exact output match" : "Output varied",
+                systemImage: comparison.outputsMatch ? "checkmark.circle.fill" : "arrow.left.arrow.right"
             )
-            validationLabel(
-                passed: comparison.junoDispatchVerified,
-                success: "SME2 verified",
-                failure: "SME2 not verified",
-                failureColor: .red
+            .foregroundStyle(comparison.outputsMatch ? Color.green : Color.secondary)
+
+            Label(
+                comparison.junoDispatchVerified ? "SME2 verified" : "SME2 not verified",
+                systemImage: comparison.junoDispatchVerified ? "checkmark.circle.fill" : "xmark.circle.fill"
             )
+            .foregroundStyle(comparison.junoDispatchVerified ? Color.green : Color.red)
         }
         .font(.subheadline.weight(.medium))
     }
@@ -115,7 +114,7 @@ struct BenchmarkResultsView: View {
     private func responseCard(_ title: String, run: BenchmarkRun) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text("\(title) · \(BenchmarkRunner.generatedTokens)-token limit")
+                Text("\(title) · \(run.generatedTokens)-token limit")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -141,19 +140,6 @@ struct BenchmarkResultsView: View {
             Text(native)
             Text(juno)
         }
-    }
-
-    private func validationLabel(
-        passed: Bool,
-        success: String,
-        failure: String,
-        failureColor: Color
-    ) -> some View {
-        Label(
-            passed ? success : failure,
-            systemImage: passed ? "checkmark.circle.fill" : "xmark.circle.fill"
-        )
-        .foregroundStyle(passed ? Color.green : failureColor)
     }
 
     private var speedSummary: String {

@@ -28,8 +28,11 @@ struct ContentView: View {
     @State private var modelURL: URL? = DemoModel.isDownloaded ? DemoModel.localURL : nil
     @State private var benchmarkState = BenchmarkState.idle
     @State private var isDownloadingModel = false
+    @State private var modelDownloadProgress: DemoModelDownloadProgress?
+    @State private var modelDownloadTask: Task<Void, Never>?
     @State private var modelError: String?
     @State private var measureEnergy = false
+    @State private var isShowingRemoveDemoModelConfirmation = false
 
     private let available: Bool
     private let vectorLength: Int
@@ -91,12 +94,6 @@ struct ContentView: View {
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 18)
-
-            Text("JUNO")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 10)
-                .padding(.bottom, 4)
 
             destinationRow(
                 title: "Benchmark",
@@ -224,34 +221,29 @@ struct ContentView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
+                .layoutPriority(1)
 
-                Spacer()
+                Spacer(minLength: 16)
 
                 if isDownloadingModel {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Downloading…")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                } else if !usesDemoModel {
-                    Button(DemoModel.isDownloaded ? "Use Demo" : "Download Model", action: downloadDemoModel)
-                }
-            }
+                    modelDownloadStatus
+                } else {
+                    HStack(spacing: 10) {
+                        if !usesDemoModel {
+                            Button(DemoModel.isDownloaded ? "Use Demo" : "Download Model", action: downloadDemoModel)
+                                .pointingHandCursor()
+                        }
 
-            HStack {
-                Button("Choose another model…", action: chooseModel)
-                    .buttonStyle(.link)
-
-                Spacer()
-
-                Link(destination: URL(string: "https://huggingface.co/second-state/Llama-3.2-1B-Instruct-GGUF")!) {
-                    HStack(spacing: 4) {
-                        Text("View model on Hugging Face")
-                        Image(systemName: "arrow.up.right")
+                        if customModelURL == nil {
+                            demoModelActions
+                        }
                     }
-                    .font(.caption)
                 }
             }
+
+            Button("Choose another model…", action: chooseModel)
+                .buttonStyle(.link)
+                .pointingHandCursor()
 
             if let modelError {
                 Label(modelError, systemImage: "exclamationmark.triangle.fill")
@@ -261,6 +253,65 @@ struct ContentView: View {
         }
         .padding(16)
         .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
+        .alert("Remove downloaded model?", isPresented: $isShowingRemoveDemoModelConfirmation) {
+            Button("Cancel", role: .cancel) {}
+            Button("Remove Model", role: .destructive, action: removeDemoModel)
+        } message: {
+            Text("This removes the 581 MB example model from this Mac. You can download it again later.")
+        }
+    }
+
+    private var demoModelActions: some View {
+        Menu {
+            Link(destination: URL(string: "https://huggingface.co/second-state/Llama-3.2-1B-Instruct-GGUF")!) {
+                Label("View on Hugging Face", systemImage: "arrow.up.right")
+            }
+
+            if DemoModel.isDownloaded {
+                Divider()
+
+                Button(role: .destructive) {
+                    isShowingRemoveDemoModelConfirmation = true
+                } label: {
+                    Label("Remove Downloaded Model", systemImage: "trash")
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.title3)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Model actions")
+        .pointingHandCursor()
+    }
+
+    private var modelDownloadStatus: some View {
+        HStack(spacing: 10) {
+            if let modelDownloadProgress, modelDownloadProgress.totalBytes > 0 {
+                ProgressView(value: modelDownloadProgress.fraction)
+                    .frame(minWidth: 80, idealWidth: 140, maxWidth: 180)
+
+                Text(modelDownloadDescription)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .fixedSize()
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+
+                Text("Starting…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Button("Cancel", action: cancelModelDownload)
+                .font(.caption)
+                .fixedSize()
+                .pointingHandCursor()
+        }
     }
 
     private var promptCard: some View {
@@ -360,16 +411,47 @@ struct ContentView: View {
         }
 
         isDownloadingModel = true
+        modelDownloadProgress = nil
         modelError = nil
-        Task {
+        modelDownloadTask = Task {
             do {
-                modelURL = try await DemoModel.download()
+                modelURL = try await DemoModel.download { progress in
+                    Task { @MainActor in
+                        modelDownloadProgress = progress
+                    }
+                }
                 benchmarkState = .idle
+            } catch is CancellationError {
             } catch {
                 modelError = error.localizedDescription
             }
             isDownloadingModel = false
+            modelDownloadProgress = nil
+            modelDownloadTask = nil
         }
+    }
+
+    private func cancelModelDownload() {
+        modelDownloadTask?.cancel()
+    }
+
+    private func removeDemoModel() {
+        do {
+            try DemoModel.removeDownloaded()
+            modelURL = nil
+            modelError = nil
+            benchmarkState = .idle
+        } catch {
+            modelError = error.localizedDescription
+        }
+    }
+
+    private var modelDownloadDescription: String {
+        guard let progress = modelDownloadProgress, progress.totalBytes > 0 else {
+            return "0%"
+        }
+        let percentage = Int((progress.fraction * 100).rounded(.down))
+        return "\(percentage)%"
     }
 
     private func runBenchmark() {
@@ -428,4 +510,15 @@ struct ContentView: View {
 
 #Preview {
     ContentView()
+}
+
+private extension View {
+    func pointingHandCursor() -> some View {
+        onHover { isHovering in
+            (isHovering ? NSCursor.pointingHand : NSCursor.arrow).set()
+        }
+        .onDisappear {
+            NSCursor.arrow.set()
+        }
+    }
 }

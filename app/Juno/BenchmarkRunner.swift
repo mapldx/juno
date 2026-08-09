@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 
 struct BenchmarkRun: Sendable {
+    let generatedTokens: Int32
     let tokensPerSecond: Double
     let elapsedSeconds: Double
     let dispatchCount: UInt64
@@ -51,7 +52,8 @@ enum BenchmarkError: LocalizedError {
 }
 
 enum BenchmarkRunner {
-    static let generatedTokens: Int32 = 32
+    private static let quickGeneratedTokens: Int32 = 64
+    private static let energyGeneratedTokens: Int32 = 128
     static let prompt = """
     Complete this story:
 
@@ -66,14 +68,23 @@ enum BenchmarkRunner {
             }
         }
 
+        let generatedTokens = measureEnergy ? energyGeneratedTokens : quickGeneratedTokens
         let sampler: EnergySampler? = if measureEnergy {
             try await EnergySampler.start()
         } else {
             nil
         }
         do {
-            var native = try run(modelURL: modelURL, accelerated: false)
-            var juno = try run(modelURL: modelURL, accelerated: true)
+            var native = try run(
+                modelURL: modelURL,
+                accelerated: false,
+                generatedTokens: generatedTokens
+            )
+            var juno = try run(
+                modelURL: modelURL,
+                accelerated: true,
+                generatedTokens: generatedTokens
+            )
             if let sampler {
                 try await sampler.stop()
                 native.energy = try sampler.measurement(
@@ -96,7 +107,11 @@ enum BenchmarkRunner {
         }
     }
 
-    private static func run(modelURL: URL, accelerated: Bool) throws -> BenchmarkRun {
+    private static func run(
+        modelURL: URL,
+        accelerated: Bool,
+        generatedTokens: Int32
+    ) throws -> BenchmarkRun {
         let model = modelURL.path.withCString {
             juno_model_load($0, accelerated ? 1 : 0)
         }
@@ -143,6 +158,7 @@ enum BenchmarkRunner {
             .joined()
 
         return BenchmarkRun(
+            generatedTokens: result.generated_tokens,
             tokensPerSecond: result.tokens_per_second,
             elapsedSeconds: result.elapsed_seconds,
             dispatchCount: result.dispatch_count,
