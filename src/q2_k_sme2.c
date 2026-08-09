@@ -19,11 +19,6 @@
         out = svcvt_f32_f16_x(pg32, packed);            \
     } while (0)
 
-__attribute__((arm_locally_streaming))
-size_t juno_sme_vector_length(void) {
-    return svcntb();
-}
-
 __attribute__((arm_locally_streaming)) __arm_new("za", "zt0")
 void juno_q2_k_sme2(const struct juno_q2_k_sme2_args * args) {
     svbool_t pg8 = svptrue_b8();

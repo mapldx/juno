@@ -1,4 +1,5 @@
 #include "juno/q2_k_sme2.h"
+#include "juno/sme2.h"
 
 #include <algorithm>
 #include <array>

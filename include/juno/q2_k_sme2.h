@@ -31,9 +31,6 @@ int juno_q2_k_sme2_pack(
     size_t rows,
     size_t blocks);
 
-size_t juno_sme_vector_length(void);
-int juno_sme2_available(void);
-
 void juno_q2_k_sme2(const struct juno_q2_k_sme2_args * args);
 
 #ifdef __cplusplus
