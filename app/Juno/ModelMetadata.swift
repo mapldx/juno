@@ -3,6 +3,7 @@ import Foundation
 struct ModelMetadata: Sendable {
     let quantization: String
     let supportsJuno: Bool
+    let supportsThinking: Bool
 
     static func read(from url: URL) -> ModelMetadata? {
         let access = url.startAccessingSecurityScopedResource()
@@ -22,7 +23,8 @@ struct ModelMetadata: Sendable {
         }
         return ModelMetadata(
             quantization: String(cString: buffer),
-            supportsJuno: accelerated != 0
+            supportsJuno: accelerated != 0,
+            supportsThinking: url.path.withCString { juno_model_supports_thinking($0) == 1 }
         )
     }
 }

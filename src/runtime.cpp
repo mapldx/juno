@@ -4,6 +4,7 @@
 #include "ggml-backend.h"
 #include "gguf.h"
 #include "llama.h"
+#include "chat.h"
 
 #include <algorithm>
 #include <cstring>
@@ -102,6 +103,33 @@ int juno_model_quantization(const char * path, char * buffer, size_t size, int *
     return 0;
 }
 
+int juno_model_supports_thinking(const char * path) {
+    if (!path) {
+        return -1;
+    }
+
+    gguf_context * context = gguf_init_from_file(path, {true, nullptr});
+    if (!context) {
+        return -1;
+    }
+
+    const int64_t key = gguf_find_key(context, "tokenizer.chat_template");
+    if (key < 0 || gguf_get_kv_type(context, key) != GGUF_TYPE_STRING) {
+        gguf_free(context);
+        return 0;
+    }
+
+    const std::string chat_template = gguf_get_val_str(context, key);
+    gguf_free(context);
+
+    try {
+        const auto templates = common_chat_templates_init(nullptr, chat_template);
+        return common_chat_templates_support_enable_thinking(templates.get()) ? 1 : 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
 static int append_token_piece(const llama_vocab * vocab, llama_token token, std::string & output) {
     char buffer[128];
     int32_t size = llama_token_to_piece(vocab, token, buffer, sizeof(buffer), 0, true);
@@ -119,26 +147,37 @@ static int append_token_piece(const llama_vocab * vocab, llama_token token, std:
     return 0;
 }
 
-static int format_prompt(const llama_model * model, const char * prompt, std::string & formatted) {
+static int format_prompt(
+    const llama_model * model,
+    const char * prompt,
+    enum juno_thinking_mode thinking,
+    std::string & formatted,
+    common_chat_params * chat_params) {
     const char * chat_template = llama_model_chat_template(model, nullptr);
     if (!chat_template) {
         formatted = prompt;
         return 0;
     }
 
-    const llama_chat_message message{"user", prompt};
-    int32_t size = llama_chat_apply_template(chat_template, &message, 1, true, nullptr, 0);
-    if (size < 0) {
+    try {
+        const auto templates = common_chat_templates_init(model, "");
+        common_chat_templates_inputs inputs;
+        common_chat_msg message;
+        message.role = "user";
+        message.content = prompt;
+        inputs.messages = {message};
+        inputs.enable_thinking = thinking != JUNO_THINKING_DISABLED;
+        inputs.reasoning_format = chat_params
+            ? COMMON_REASONING_FORMAT_DEEPSEEK
+            : COMMON_REASONING_FORMAT_NONE;
+        const auto params = common_chat_templates_apply(templates.get(), inputs);
+        formatted = params.prompt;
+        if (chat_params) {
+            *chat_params = params;
+        }
+    } catch (...) {
         return -1;
     }
-
-    std::vector<char> buffer(size);
-    size = llama_chat_apply_template(
-        chat_template, &message, 1, true, buffer.data(), static_cast<int32_t>(buffer.size()));
-    if (size < 0 || static_cast<size_t>(size) > buffer.size()) {
-        return -1;
-    }
-    formatted.assign(buffer.data(), size);
     return 0;
 }
 
@@ -151,17 +190,32 @@ static int run_model(
     size_t output_capacity,
     struct juno_benchmark_result * result,
     bool fixed_length,
+    enum juno_thinking_mode thinking,
     juno_token_callback callback,
-    void * callback_context) {
+    void * callback_context,
+    juno_chat_callback chat_callback = nullptr) {
     const bool stores_output = output && output_capacity > 0;
-    if (!model || !prompt || maximum_tokens <= 0 || threads <= 0 || (!stores_output && !callback) || !result) {
+    if (!model || !prompt || maximum_tokens <= 0 || threads <= 0 ||
+        (!stores_output && !callback && !chat_callback) || !result) {
         return -1;
     }
 
     const llama_vocab * vocab = llama_model_get_vocab(model->value);
     std::string formatted_prompt;
-    if (format_prompt(model->value, prompt, formatted_prompt) != 0) {
+    common_chat_params chat_params;
+    if (format_prompt(
+            model->value,
+            prompt,
+            thinking,
+            formatted_prompt,
+            chat_callback ? &chat_params : nullptr) != 0) {
         return -2;
+    }
+
+    common_chat_parser_params parser_params(chat_params);
+    if (chat_callback) {
+        parser_params.reasoning_format = COMMON_REASONING_FORMAT_DEEPSEEK;
+        parser_params.parser.load(chat_params.parser);
     }
 
     const size_t prompt_bytes = formatted_prompt.size();
@@ -272,6 +326,24 @@ static int run_model(
                 callback_context) != 0) {
             break;
         }
+        if (chat_callback) {
+            try {
+                const auto message = common_chat_parse(response, true, parser_params);
+                const std::string answer = message.render_content();
+                if (chat_callback(
+                        message.reasoning_content.data(),
+                        message.reasoning_content.size(),
+                        answer.data(),
+                        answer.size(),
+                        callback_context) != 0) {
+                    break;
+                }
+            } catch (...) {
+                llama_sampler_free(sampler);
+                llama_free(context);
+                return -6;
+            }
+        }
         batch = llama_batch_get_one(&token, 1);
         if (llama_decode(context, batch) != 0) {
             llama_sampler_free(sampler);
@@ -315,7 +387,8 @@ int juno_model_generate(
     size_t output_capacity,
     struct juno_benchmark_result * result) {
     return run_model(
-        model, prompt, maximum_tokens, threads, output, output_capacity, result, false, nullptr, nullptr);
+        model, prompt, maximum_tokens, threads, output, output_capacity, result, false,
+        JUNO_THINKING_AUTOMATIC, nullptr, nullptr, nullptr);
 }
 
 int juno_model_generate_stream(
@@ -327,7 +400,25 @@ int juno_model_generate_stream(
     void * callback_context,
     struct juno_benchmark_result * result) {
     return run_model(
-        model, prompt, maximum_tokens, threads, nullptr, 0, result, false, callback, callback_context);
+        model, prompt, maximum_tokens, threads, nullptr, 0, result, false,
+        JUNO_THINKING_AUTOMATIC, callback, callback_context, nullptr);
+}
+
+int juno_model_chat_stream(
+    struct juno_model * model,
+    const char * prompt,
+    int32_t maximum_tokens,
+    int32_t threads,
+    int32_t thinking,
+    juno_chat_callback callback,
+    void * callback_context,
+    struct juno_benchmark_result * result) {
+    if (thinking < JUNO_THINKING_AUTOMATIC || thinking > JUNO_THINKING_ENABLED) {
+        return -1;
+    }
+    return run_model(
+        model, prompt, maximum_tokens, threads, nullptr, 0, result, false,
+        static_cast<juno_thinking_mode>(thinking), nullptr, callback_context, callback);
 }
 
 int juno_model_benchmark(
@@ -339,5 +430,6 @@ int juno_model_benchmark(
     size_t output_capacity,
     struct juno_benchmark_result * result) {
     return run_model(
-        model, prompt, generated_tokens, threads, output, output_capacity, result, true, nullptr, nullptr);
+        model, prompt, generated_tokens, threads, output, output_capacity, result, true,
+        JUNO_THINKING_AUTOMATIC, nullptr, nullptr, nullptr);
 }

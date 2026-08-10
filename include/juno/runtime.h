@@ -10,9 +10,22 @@ extern "C" {
 
 struct juno_model;
 
+enum juno_thinking_mode {
+    JUNO_THINKING_AUTOMATIC = -1,
+    JUNO_THINKING_DISABLED = 0,
+    JUNO_THINKING_ENABLED = 1,
+};
+
 typedef int32_t (*juno_token_callback)(
     const char * bytes,
     size_t size,
+    void * context);
+
+typedef int32_t (*juno_chat_callback)(
+    const char * reasoning,
+    size_t reasoning_size,
+    const char * answer,
+    size_t answer_size,
     void * context);
 
 struct juno_benchmark_result {
@@ -33,6 +46,7 @@ int juno_model_quantization(
     char * buffer,
     size_t size,
     int * accelerated);
+int juno_model_supports_thinking(const char * path);
 int juno_model_generate(
     struct juno_model * model,
     const char * prompt,
@@ -47,6 +61,15 @@ int juno_model_generate_stream(
     int32_t maximum_tokens,
     int32_t threads,
     juno_token_callback callback,
+    void * callback_context,
+    struct juno_benchmark_result * result);
+int juno_model_chat_stream(
+    struct juno_model * model,
+    const char * prompt,
+    int32_t maximum_tokens,
+    int32_t threads,
+    int32_t thinking,
+    juno_chat_callback callback,
     void * callback_context,
     struct juno_benchmark_result * result);
 int juno_model_benchmark(

@@ -42,11 +42,12 @@ struct ContentView: View {
     @State private var chatEngine = ChatEngine.juno
     @State private var submittedChatPrompt = ""
     @State private var chatResponse: ChatResponse?
-    @State private var streamedChatResponse = ""
+    @State private var streamedChatResponse = ChatResponseParts.empty
     @State private var chatError: String?
     @State private var isGeneratingResponse = false
     @State private var chatCancellation: ChatCancellation?
     @State private var chatMaximumTokens: Int32 = 512
+    @State private var chatThinkingMode = ChatThinkingMode.automatic
     @State private var customTokenLimit = "512"
     @State private var isShowingCustomTokenLimit = false
     @State private var recentModelURLs = RecentModels.load()
@@ -180,7 +181,7 @@ struct ContentView: View {
             HStack {
                 Spacer(minLength: 24)
 
-                Text("What would you like to run?")
+                Text("What would you like to try?")
                     .font(.title2.weight(.semibold))
                     .padding(.horizontal, 4)
                     .frame(maxWidth: 720, alignment: .leading)
@@ -265,7 +266,7 @@ struct ContentView: View {
                         }
 
                         if isGeneratingResponse {
-                            if streamedChatResponse.isEmpty {
+                            if streamedChatResponse.answer.isEmpty && streamedChatResponse.reasoning == nil {
                                 HStack(spacing: 8) {
                                     ProgressView()
                                         .controlSize(.small)
@@ -273,18 +274,19 @@ struct ContentView: View {
                                         .foregroundStyle(.secondary)
                                 }
                             } else {
-                                Markdown(visibleChatResponse(streamedChatResponse))
-                                    .textSelection(.enabled)
+                                chatResponseContent(streamedChatResponse)
                             }
                         } else if let chatError {
                             Label(chatError, systemImage: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.red)
                         } else if let chatResponse {
                             let response = chatResponse.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                            Markdown(response.isEmpty
-                                     ? "The model stopped without generating a response."
-                                     : visibleChatResponse(response))
-                                .textSelection(.enabled)
+                            chatResponseContent(ChatResponseParts(
+                                reasoning: chatResponse.reasoning,
+                                answer: response.isEmpty
+                                    ? "The model stopped without generating a response."
+                                    : response
+                            ))
                         }
                     }
                 }
@@ -360,6 +362,17 @@ struct ContentView: View {
                                     customTokenLimit = String(chatMaximumTokens)
                                     isShowingCustomTokenLimit = true
                                 }
+
+                                if selectedModelSupportsThinking {
+                                    Divider()
+
+                                    Picker("Thinking", selection: $chatThinkingMode) {
+                                        ForEach(ChatThinkingMode.allCases) { mode in
+                                            Text(mode.title).tag(mode)
+                                        }
+                                    }
+                                    .pickerStyle(.inline)
+                                }
                             } label: {
                                 Image(systemName: "slider.horizontal.3")
                                     .font(.system(size: 15, weight: .medium))
@@ -370,7 +383,7 @@ struct ContentView: View {
                             .menuIndicator(.hidden)
                             .fixedSize()
                             .disabled(isGeneratingResponse)
-                            .help("Generation settings · \(chatMaximumTokens) token maximum")
+                            .help(generationSettingsDescription)
                             .pointingHandCursor(enabled: !isGeneratingResponse)
 
                             Button(action: isGeneratingResponse ? stopChatGeneration : sendChatMessage) {
@@ -406,7 +419,7 @@ struct ContentView: View {
                 }
                 .matchedGeometryEffect(id: "playground-composer", in: playgroundComposer)
 
-                Text(centered ? "Runs locally on this Mac." : "Each run starts fresh.")
+                Text(centered ? "Prompts and responses stay on this Mac." : "Each run starts fresh.")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .padding(.horizontal, 4)
@@ -862,12 +875,13 @@ struct ContentView: View {
         submittedChatPrompt = prompt
         chatPrompt = ""
         chatResponse = nil
-        streamedChatResponse = ""
+        streamedChatResponse = .empty
         chatError = nil
         isGeneratingResponse = true
         let cancellation = ChatCancellation()
         chatCancellation = cancellation
         let maximumTokens = chatMaximumTokens
+        let thinking = chatThinkingMode
 
         Task {
             do {
@@ -878,18 +892,22 @@ struct ContentView: View {
                         prompt: prompt,
                         engine: engine,
                         maximumTokens: maximumTokens,
+                        thinking: thinking,
                         cancellation: cancellation
-                    ) { text in
+                    ) { parts in
                         DispatchQueue.main.async {
                             if chatCancellation === cancellation {
-                                streamedChatResponse = text
+                                streamedChatResponse = parts
                             }
                         }
                     }
                 }.value
                 if chatCancellation === cancellation {
                     chatResponse = response
-                    streamedChatResponse = response.text
+                    streamedChatResponse = ChatResponseParts(
+                        reasoning: response.reasoning,
+                        answer: response.text
+                    )
                 }
             } catch {
                 if chatCancellation === cancellation {
@@ -912,7 +930,7 @@ struct ContentView: View {
         chatCancellation = nil
         submittedChatPrompt = ""
         chatResponse = nil
-        streamedChatResponse = ""
+        streamedChatResponse = .empty
         chatError = nil
         isGeneratingResponse = false
     }
@@ -930,12 +948,37 @@ struct ContentView: View {
         return details.joined(separator: " · ")
     }
 
-    private func visibleChatResponse(_ response: String) -> String {
-        response.replacingOccurrences(
-            of: #"(?s)<think>.*?</think>\s*"#,
-            with: "",
-            options: .regularExpression
-        )
+    @ViewBuilder
+    private func chatResponseContent(_ parts: ChatResponseParts) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let reasoning = parts.reasoning, !reasoning.isEmpty {
+                DisclosureGroup("Reasoning") {
+                    Markdown(reasoning)
+                        .padding(.top, 8)
+                }
+                .foregroundStyle(.secondary)
+            }
+
+            if !parts.answer.isEmpty {
+                Markdown(parts.answer)
+            }
+        }
+        .textSelection(.enabled)
+    }
+
+    private var selectedModelSupportsThinking: Bool {
+        guard let modelURL else {
+            return false
+        }
+        return modelMetadata[modelURL.standardizedFileURL]?.supportsThinking == true
+    }
+
+    private var generationSettingsDescription: String {
+        var description = "Generation settings · \(chatMaximumTokens) token maximum"
+        if selectedModelSupportsThinking {
+            description += " · Thinking \(chatThinkingMode.title.lowercased())"
+        }
+        return description
     }
 
     private func benchmarkProgressTitle(_ progress: BenchmarkProgress) -> String {

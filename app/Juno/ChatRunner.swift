@@ -7,13 +7,37 @@ enum ChatEngine: String, CaseIterable, Identifiable, Sendable {
     var id: Self { self }
 }
 
+enum ChatThinkingMode: Int32, CaseIterable, Identifiable, Sendable {
+    case automatic = -1
+    case disabled = 0
+    case enabled = 1
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .automatic: "Automatic"
+        case .disabled: "Off"
+        case .enabled: "On"
+        }
+    }
+}
+
 struct ChatResponse: Sendable {
     let text: String
+    let reasoning: String?
     let generatedTokens: Int32
     let elapsedSeconds: Double
     let tokensPerSecond: Double
     let dispatchCount: UInt64
     let engine: ChatEngine
+}
+
+struct ChatResponseParts: Sendable {
+    let reasoning: String?
+    let answer: String
+
+    static let empty = ChatResponseParts(reasoning: nil, answer: "")
 }
 
 final class ChatCancellation: @unchecked Sendable {
@@ -33,38 +57,51 @@ final class ChatCancellation: @unchecked Sendable {
 
 private final class ChatStream: @unchecked Sendable {
     let cancellation: ChatCancellation
-    private let update: @Sendable (String) -> Void
-    private var data = Data()
+    private let update: @Sendable (ChatResponseParts) -> Void
+    private(set) var parts = ChatResponseParts.empty
 
-    init(cancellation: ChatCancellation, update: @escaping @Sendable (String) -> Void) {
+    init(cancellation: ChatCancellation, update: @escaping @Sendable (ChatResponseParts) -> Void) {
         self.cancellation = cancellation
         self.update = update
     }
 
-    var text: String {
-        String(decoding: data, as: UTF8.self)
-    }
-
-    func receive(_ bytes: UnsafePointer<CChar>?, size: Int) -> Int32 {
-        if let bytes, size > 0 {
-            data.append(UnsafeRawPointer(bytes).assumingMemoryBound(to: UInt8.self), count: size)
-            if let text = String(data: data, encoding: .utf8) {
-                update(text)
-            }
+    func receive(
+        reasoning: UnsafePointer<CChar>?,
+        reasoningSize: Int,
+        answer: UnsafePointer<CChar>?,
+        answerSize: Int
+    ) -> Int32 {
+        let reasoningText = reasoning.map {
+            String(decoding: UnsafeRawBufferPointer(start: $0, count: reasoningSize), as: UTF8.self)
         }
+        let answerText = answer.map {
+            String(decoding: UnsafeRawBufferPointer(start: $0, count: answerSize), as: UTF8.self)
+        } ?? ""
+        parts = ChatResponseParts(
+            reasoning: reasoningText?.isEmpty == false ? reasoningText : nil,
+            answer: answerText
+        )
+        update(parts)
         return cancellation.isCancelled ? 1 : 0
     }
 }
 
-private func receiveChatToken(
-    _ bytes: UnsafePointer<CChar>?,
-    _ size: Int,
+private func receiveChatUpdate(
+    _ reasoning: UnsafePointer<CChar>?,
+    _ reasoningSize: Int,
+    _ answer: UnsafePointer<CChar>?,
+    _ answerSize: Int,
     _ context: UnsafeMutableRawPointer?
 ) -> Int32 {
     guard let context else {
         return 1
     }
-    return Unmanaged<ChatStream>.fromOpaque(context).takeUnretainedValue().receive(bytes, size: size)
+    return Unmanaged<ChatStream>.fromOpaque(context).takeUnretainedValue().receive(
+        reasoning: reasoning,
+        reasoningSize: reasoningSize,
+        answer: answer,
+        answerSize: answerSize
+    )
 }
 
 enum ChatError: LocalizedError {
@@ -87,8 +124,9 @@ enum ChatRunner {
         prompt: String,
         engine: ChatEngine,
         maximumTokens: Int32,
+        thinking: ChatThinkingMode,
         cancellation: ChatCancellation,
-        onUpdate: @escaping @Sendable (String) -> Void
+        onUpdate: @escaping @Sendable (ChatResponseParts) -> Void
     ) throws -> ChatResponse {
         let access = modelURL.startAccessingSecurityScopedResource()
         defer {
@@ -118,12 +156,13 @@ enum ChatRunner {
         let stream = ChatStream(cancellation: cancellation, update: onUpdate)
         let context = Unmanaged.passUnretained(stream).toOpaque()
         let status = prompt.withCString { prompt in
-            juno_model_generate_stream(
+            juno_model_chat_stream(
                 model,
                 prompt,
                 maximumTokens,
                 1,
-                receiveChatToken,
+                thinking.rawValue,
+                receiveChatUpdate,
                 context,
                 &result
             )
@@ -133,7 +172,8 @@ enum ChatRunner {
         }
 
         return ChatResponse(
-            text: stream.text,
+            text: stream.parts.answer,
+            reasoning: stream.parts.reasoning,
             generatedTokens: result.generated_tokens,
             elapsedSeconds: result.elapsed_seconds,
             tokensPerSecond: result.tokens_per_second,

@@ -41,10 +41,12 @@ target_compile_features(test-iq2-s-sme2 PRIVATE cxx_std_17)
 add_test(NAME iq2-s-sme2 COMMAND test-iq2-s-sme2)
 
 if(JUNO_BUILD_RUNTIME)
+  set(LLAMA_BUILD_COMMON ON)
+  set(LLAMA_OPENSSL OFF)
   add_subdirectory(vendor/llama.cpp EXCLUDE_FROM_ALL)
 
   add_library(juno-runtime SHARED src/runtime.cpp)
   target_include_directories(juno-runtime PUBLIC include)
-  target_link_libraries(juno-runtime PRIVATE llama)
+  target_link_libraries(juno-runtime PRIVATE llama-common)
   target_compile_features(juno-runtime PRIVATE cxx_std_17)
 endif()
