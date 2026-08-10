@@ -52,6 +52,7 @@ if(JUNO_BUILD_RUNTIME)
   set(LLAMA_BUILD_COMMON ON)
   set(LLAMA_OPENSSL OFF)
   add_subdirectory(vendor/llama.cpp EXCLUDE_FROM_ALL)
+  target_link_libraries(llama PRIVATE juno-source-pages)
 
   add_library(juno-runtime SHARED src/runtime.cpp)
   target_include_directories(juno-runtime PUBLIC include)
