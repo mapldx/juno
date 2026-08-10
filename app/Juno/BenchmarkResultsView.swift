@@ -96,7 +96,7 @@ struct BenchmarkResultsView: View {
     private var proofLine: some View {
         HStack(spacing: 14) {
             Label(
-                comparison.outputsMatch ? "Exact output match" : "Output varied",
+                outputMatchTitle,
                 systemImage: comparison.outputsMatch ? "checkmark.circle.fill" : "arrow.left.arrow.right"
             )
             .foregroundStyle(comparison.outputsMatch ? Color.green : Color.secondary)
@@ -129,9 +129,12 @@ struct BenchmarkResultsView: View {
     }
 
     private func responseCard(_ title: String, run: BenchmarkRun) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+        let response = run.response.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasResponse = run.responseTokens > 0 && !response.isEmpty
+
+        return VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text("\(title) · \(run.responseTokens) tokens")
+                Text(hasResponse ? "\(title) · \(run.responseTokens) tokens" : "No response generated")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -142,7 +145,7 @@ struct BenchmarkResultsView: View {
                     .foregroundStyle(.tertiary)
             }
 
-            Text(run.response.trimmingCharacters(in: .whitespacesAndNewlines))
+            Text(hasResponse ? response : "The model stopped before producing text. Benchmark measurements remain valid.")
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -217,6 +220,15 @@ struct BenchmarkResultsView: View {
             return ("Energy varied", false)
         }
         return ("Measurements agree", true)
+    }
+
+    private var outputMatchTitle: String {
+        if comparison.outputsMatch,
+           comparison.native.responseTokens == 0,
+           comparison.juno.responseTokens == 0 {
+            return "Matching early stop"
+        }
+        return comparison.outputsMatch ? "Exact output match" : "Output varied"
     }
 
     private func throughput(_ run: BenchmarkRun) -> String {
