@@ -5,6 +5,7 @@ struct BenchmarkRun: Sendable {
     let responseTokens: Int32
     let response: String
     let outputSHA256: String
+    let replay: BenchmarkReplayRun
     let samples: [BenchmarkSample]
 
     var tokensPerSecond: Double {
@@ -58,9 +59,40 @@ struct BenchmarkProgress: Sendable {
     let engine: String
 }
 
+struct BenchmarkReplayFrame: Sendable {
+    let tokens: Int
+    let elapsedSeconds: Double
+    let response: String
+}
+
+struct BenchmarkReplayRun: Sendable {
+    let frames: [BenchmarkReplayFrame]
+    let tokens: Int32
+    let elapsedSeconds: Double
+
+    static let empty = BenchmarkReplayRun(frames: [], tokens: 0, elapsedSeconds: 0)
+
+    func frame(at elapsedSeconds: Double) -> BenchmarkReplayFrame? {
+        frames.last { $0.elapsedSeconds <= elapsedSeconds }
+    }
+}
+
+struct BenchmarkReplay: Sendable {
+    let native: BenchmarkReplayRun
+    let juno: BenchmarkReplayRun
+
+    var elapsedSeconds: Double {
+        max(native.elapsedSeconds, juno.elapsedSeconds)
+    }
+}
+
 struct BenchmarkComparison: Sendable {
     let native: BenchmarkRun
     let juno: BenchmarkRun
+
+    var replay: BenchmarkReplay {
+        BenchmarkReplay(native: native.replay, juno: juno.replay)
+    }
 
     var outputsMatch: Bool {
         native.response == juno.response
@@ -247,31 +279,29 @@ enum BenchmarkRunner {
     }
 
     private static func generateResponse(with model: OpaquePointer) throws -> GeneratedResponse {
-        var output = [CChar](repeating: 0, count: 32_768)
+        let recorder = BenchmarkResponseRecorder()
+        let context = Unmanaged.passUnretained(recorder).toOpaque()
         var result = emptyResult()
         let status = prompt.withCString { prompt in
-            output.withUnsafeMutableBufferPointer { output in
-                juno_model_generate(
-                    model,
-                    prompt,
-                    responseMaximumTokens,
-                    1,
-                    output.baseAddress,
-                    output.count,
-                    &result
-                )
-            }
+            juno_model_generate_stream(
+                model,
+                prompt,
+                responseMaximumTokens,
+                1,
+                receiveBenchmarkResponseToken,
+                context,
+                &result
+            )
         }
         guard status == 0 else {
             throw BenchmarkError.generationFailed(status)
         }
-        let text = output.withUnsafeBufferPointer {
-            String(cString: $0.baseAddress!)
-        }
+        let replay = recorder.finish(tokens: result.generated_tokens)
+        let text = replay.frames.last?.response ?? ""
         let digest = SHA256.hash(data: Data(text.utf8))
             .map { String(format: "%02x", $0) }
             .joined()
-        return GeneratedResponse(tokens: result.generated_tokens, text: text, sha256: digest)
+        return GeneratedResponse(tokens: result.generated_tokens, text: text, sha256: digest, replay: replay)
     }
 
     private static func benchmark(
@@ -336,6 +366,55 @@ private struct GeneratedResponse {
     let tokens: Int32
     let text: String
     let sha256: String
+    let replay: BenchmarkReplayRun
+}
+
+private final class BenchmarkResponseRecorder {
+    private let startedAt = ProcessInfo.processInfo.systemUptime
+    private var data = Data()
+    private var receivedTokens = 0
+    private var frames: [BenchmarkReplayFrame] = []
+
+    func receive(_ bytes: UnsafePointer<CChar>?, size: Int) -> Int32 {
+        receivedTokens += 1
+        if let bytes, size > 0 {
+            data.append(UnsafeRawPointer(bytes).assumingMemoryBound(to: UInt8.self), count: size)
+        }
+        if let response = String(data: data, encoding: .utf8) {
+            frames.append(BenchmarkReplayFrame(
+                tokens: receivedTokens,
+                elapsedSeconds: ProcessInfo.processInfo.systemUptime - startedAt,
+                response: response
+            ))
+        }
+        return 0
+    }
+
+    func finish(tokens: Int32) -> BenchmarkReplayRun {
+        let elapsedSeconds = ProcessInfo.processInfo.systemUptime - startedAt
+        let response = String(decoding: data, as: UTF8.self)
+        if frames.last?.response != response {
+            frames.append(BenchmarkReplayFrame(
+                tokens: Int(tokens),
+                elapsedSeconds: elapsedSeconds,
+                response: response
+            ))
+        }
+        return BenchmarkReplayRun(frames: frames, tokens: tokens, elapsedSeconds: elapsedSeconds)
+    }
+}
+
+private func receiveBenchmarkResponseToken(
+    _ bytes: UnsafePointer<CChar>?,
+    _ size: Int,
+    _ context: UnsafeMutableRawPointer?
+) -> Int32 {
+    guard let context else {
+        return 1
+    }
+    return Unmanaged<BenchmarkResponseRecorder>.fromOpaque(context)
+        .takeUnretainedValue()
+        .receive(bytes, size: size)
 }
 
 private struct PendingRun {
@@ -347,6 +426,7 @@ private struct PendingRun {
             responseTokens: response?.tokens ?? 0,
             response: response?.text ?? "",
             outputSHA256: response?.sha256 ?? "",
+            replay: response?.replay ?? .empty,
             samples: samples
         )
     }

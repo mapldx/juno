@@ -673,7 +673,7 @@ struct ContentView: View {
                 .toggleStyle(.checkbox)
                 .disabled(benchmarkState.isRunning)
 
-            Text("Runs Native and Juno twice with Apple’s powermetrics. This may take several minutes; avoid heavy work until it finishes. macOS will ask for administrator access.")
+            Text("Repeats each measurement with Apple’s powermetrics. Takes a few minutes and requires administrator access.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

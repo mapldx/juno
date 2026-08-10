@@ -4,12 +4,21 @@ struct BenchmarkResultsView: View {
     let comparison: BenchmarkComparison
     let runAgain: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var selectedSection = Section.replay
+    @State private var replayCompleted = false
+
+    private enum Section: Hashable {
+        case replay
+        case details
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: 24) {
                 header
 
-                VStack(alignment: .leading, spacing: 18) {
+                if replayCompleted {
                     VStack(alignment: .leading, spacing: 10) {
                         outcome
 
@@ -18,9 +27,35 @@ struct BenchmarkResultsView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    comparisonTable
-                    proofLine
-                    response
+                    Picker("Benchmark view", selection: $selectedSection) {
+                        Text("Replay").tag(Section.replay)
+                        Text("Details").tag(Section.details)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 180)
+                }
+
+                switch selectedSection {
+                case .replay:
+                    BenchmarkRaceView(
+                        replay: comparison.replay,
+                        completed: replayCompleted
+                    ) {
+                        if reduceMotion {
+                            replayCompleted = true
+                        } else {
+                            withAnimation(.spring(response: 0.35, dampingFraction: 1)) {
+                                replayCompleted = true
+                            }
+                        }
+                    }
+                case .details:
+                    VStack(alignment: .leading, spacing: 18) {
+                        comparisonTable
+                        proofLine
+                        response
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -31,16 +66,22 @@ struct BenchmarkResultsView: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 5) {
-                Text("Benchmark complete")
+                Text(replayCompleted ? "Benchmark complete" : "Native vs Juno")
                     .font(.title.weight(.semibold))
 
-                Text("Native CPU and Juno ran the same model and prompt.")
+                Text(
+                    replayCompleted
+                        ? "Native CPU and Juno ran the same model and prompt."
+                        : "Replaying isolated response runs on a shared timeline."
+                )
                     .foregroundStyle(.secondary)
             }
 
             Spacer()
 
-            Button("Run again", action: runAgain)
+            if replayCompleted {
+                Button("Run again", action: runAgain)
+            }
         }
     }
 
