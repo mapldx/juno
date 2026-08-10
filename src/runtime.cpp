@@ -150,8 +150,11 @@ static int run_model(
     char * output,
     size_t output_capacity,
     struct juno_benchmark_result * result,
-    bool fixed_length) {
-    if (!model || !prompt || maximum_tokens <= 0 || threads <= 0 || !output || output_capacity == 0 || !result) {
+    bool fixed_length,
+    juno_token_callback callback,
+    void * callback_context) {
+    const bool stores_output = output && output_capacity > 0;
+    if (!model || !prompt || maximum_tokens <= 0 || threads <= 0 || (!stores_output && !callback) || !result) {
         return -1;
     }
 
@@ -186,8 +189,22 @@ static int run_model(
     }
     prompt_tokens.resize(prompt_count);
 
+    const int64_t requested_context =
+        static_cast<int64_t>(prompt_count) + static_cast<int64_t>(maximum_tokens) + 1;
+    int64_t context_size = std::max<int64_t>(512, requested_context);
+    const int32_t trained_context = llama_model_n_ctx_train(model->value);
+    if (trained_context > 0) {
+        context_size = std::min<int64_t>(context_size, trained_context);
+    }
+    if (context_size <= prompt_count + 1 ||
+        context_size > std::numeric_limits<uint32_t>::max()) {
+        return -2;
+    }
+    const int32_t generation_limit = static_cast<int32_t>(std::min<int64_t>(
+        maximum_tokens, context_size - prompt_count - 1));
+
     llama_context_params context_params = llama_context_default_params();
-    context_params.n_ctx = std::max<int32_t>(512, prompt_count + maximum_tokens + 1);
+    context_params.n_ctx = static_cast<uint32_t>(context_size);
     context_params.n_batch = prompt_count;
     context_params.n_ubatch = prompt_count;
     context_params.n_threads = threads;
@@ -232,22 +249,29 @@ static int run_model(
     }
 
     std::string response;
-    response.reserve(static_cast<size_t>(maximum_tokens) * 4);
+    response.reserve(static_cast<size_t>(generation_limit) * 4);
     juno_sme2_reset_dispatch_count();
     const int64_t start = llama_time_us();
     int32_t generated_tokens = 0;
 
-    for (int32_t index = 0; index < maximum_tokens; ++index) {
+    for (int32_t index = 0; index < generation_limit; ++index) {
         llama_token token = llama_sampler_sample(sampler, context, -1);
         if (!fixed_length && llama_vocab_is_eog(vocab, token)) {
             break;
         }
+        const size_t previous_size = response.size();
         if (append_token_piece(vocab, token, response) != 0) {
             llama_sampler_free(sampler);
             llama_free(context);
             return -6;
         }
         ++generated_tokens;
+        if (callback && callback(
+                response.data() + previous_size,
+                response.size() - previous_size,
+                callback_context) != 0) {
+            break;
+        }
         batch = llama_batch_get_one(&token, 1);
         if (llama_decode(context, batch) != 0) {
             llama_sampler_free(sampler);
@@ -261,12 +285,14 @@ static int run_model(
     llama_sampler_free(sampler);
     llama_free(context);
 
-    if (response.size() + 1 > output_capacity) {
-        return -7;
+    if (stores_output) {
+        if (response.size() + 1 > output_capacity) {
+            return -7;
+        }
+        std::memcpy(output, response.data(), response.size());
+        output[response.size()] = '\0';
     }
 
-    std::memcpy(output, response.data(), response.size());
-    output[response.size()] = '\0';
     const double elapsed_seconds = static_cast<double>(end - start) / 1000000.0;
     const double tokens_per_second = elapsed_seconds > 0 ? generated_tokens / elapsed_seconds : 0;
     *result = {
@@ -288,7 +314,20 @@ int juno_model_generate(
     char * output,
     size_t output_capacity,
     struct juno_benchmark_result * result) {
-    return run_model(model, prompt, maximum_tokens, threads, output, output_capacity, result, false);
+    return run_model(
+        model, prompt, maximum_tokens, threads, output, output_capacity, result, false, nullptr, nullptr);
+}
+
+int juno_model_generate_stream(
+    struct juno_model * model,
+    const char * prompt,
+    int32_t maximum_tokens,
+    int32_t threads,
+    juno_token_callback callback,
+    void * callback_context,
+    struct juno_benchmark_result * result) {
+    return run_model(
+        model, prompt, maximum_tokens, threads, nullptr, 0, result, false, callback, callback_context);
 }
 
 int juno_model_benchmark(
@@ -299,5 +338,6 @@ int juno_model_benchmark(
     char * output,
     size_t output_capacity,
     struct juno_benchmark_result * result) {
-    return run_model(model, prompt, generated_tokens, threads, output, output_capacity, result, true);
+    return run_model(
+        model, prompt, generated_tokens, threads, output, output_capacity, result, true, nullptr, nullptr);
 }

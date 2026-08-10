@@ -42,8 +42,13 @@ struct ContentView: View {
     @State private var chatEngine = ChatEngine.juno
     @State private var submittedChatPrompt = ""
     @State private var chatResponse: ChatResponse?
+    @State private var streamedChatResponse = ""
     @State private var chatError: String?
     @State private var isGeneratingResponse = false
+    @State private var chatCancellation: ChatCancellation?
+    @State private var chatMaximumTokens: Int32 = 512
+    @State private var customTokenLimit = "512"
+    @State private var isShowingCustomTokenLimit = false
     @State private var recentModelURLs = RecentModels.load()
     @State private var modelMetadata: [URL: ModelMetadata] = [:]
 
@@ -89,6 +94,18 @@ struct ContentView: View {
         .frame(minWidth: 820, minHeight: 560)
         .task {
             await loadModelMetadata()
+        }
+        .alert("Maximum tokens", isPresented: $isShowingCustomTokenLimit) {
+            TextField("Maximum tokens", text: $customTokenLimit)
+            Button("Cancel", role: .cancel) {}
+            Button("Set") {
+                if let limit = validCustomTokenLimit {
+                    chatMaximumTokens = limit
+                }
+            }
+            .disabled(validCustomTokenLimit == nil)
+        } message: {
+            Text("Generation may finish earlier when the model completes its response.")
         }
     }
 
@@ -240,15 +257,24 @@ struct ContentView: View {
                                     .font(.caption)
                                     .foregroundStyle(.tertiary)
                                     .monospacedDigit()
+                            } else if isGeneratingResponse {
+                                Text("Generating…")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
                             }
                         }
 
                         if isGeneratingResponse {
-                            HStack(spacing: 8) {
-                                ProgressView()
-                                    .controlSize(.small)
-                                Text("Generating response…")
-                                    .foregroundStyle(.secondary)
+                            if streamedChatResponse.isEmpty {
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text("Starting response…")
+                                        .foregroundStyle(.secondary)
+                                }
+                            } else {
+                                Markdown(visibleChatResponse(streamedChatResponse))
+                                    .textSelection(.enabled)
                             }
                         } else if let chatError {
                             Label(chatError, systemImage: "exclamationmark.triangle.fill")
@@ -281,6 +307,7 @@ struct ContentView: View {
                         .textFieldStyle(.plain)
                         .lineLimit(centered ? 2...5 : 1...4)
                         .padding(.trailing, centered ? 52 : 0)
+                        .disabled(isGeneratingResponse)
                         .onSubmit(sendChatMessage)
 
                     HStack(spacing: 10) {
@@ -293,16 +320,15 @@ struct ContentView: View {
 
                         Spacer(minLength: 24)
 
-                        HStack(spacing: 12) {
+                        HStack(spacing: 8) {
                             Menu {
-                                Picker("Model", selection: selectedModel) {
+                                Picker("Recent Models", selection: selectedModel) {
                                     ForEach(modelMenuURLs, id: \.standardizedFileURL) { url in
                                         Text(modelMenuTitle(url))
                                             .tag(Optional(url))
                                     }
                                 }
                                 .pickerStyle(.inline)
-                                .labelsHidden()
 
                                 Divider()
                                 Button("Choose Model…", action: chooseModel)
@@ -320,15 +346,44 @@ struct ContentView: View {
                             .help(modelURL?.lastPathComponent ?? "Choose model")
                             .pointingHandCursor(enabled: !isGeneratingResponse)
 
-                            Button(action: sendChatMessage) {
-                                Image(systemName: "arrow.up.circle.fill")
+                            Menu {
+                                Picker("Maximum tokens", selection: $chatMaximumTokens) {
+                                    ForEach([128, 256, 512, 1_024], id: \.self) { limit in
+                                        Text("\(limit) tokens")
+                                            .tag(Int32(limit))
+                                    }
+                                }
+                                .pickerStyle(.inline)
+
+                                Divider()
+                                Button("Custom…") {
+                                    customTokenLimit = String(chatMaximumTokens)
+                                    isShowingCustomTokenLimit = true
+                                }
+                            } label: {
+                                Image(systemName: "slider.horizontal.3")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .frame(width: 24, height: 24)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                            .disabled(isGeneratingResponse)
+                            .help("Generation settings · \(chatMaximumTokens) token maximum")
+                            .pointingHandCursor(enabled: !isGeneratingResponse)
+
+                            Button(action: isGeneratingResponse ? stopChatGeneration : sendChatMessage) {
+                                Image(systemName: isGeneratingResponse
+                                      ? "stop.circle.fill"
+                                      : "arrow.up.circle.fill")
                                     .font(.system(size: 24))
                             }
                             .buttonStyle(.plain)
-                            .foregroundStyle(canSendChatMessage ? Color.accentColor : Color.secondary)
-                            .disabled(!canSendChatMessage)
-                            .help("Run prompt")
-                            .pointingHandCursor(enabled: canSendChatMessage)
+                            .foregroundStyle(chatActionAvailable ? Color.accentColor : Color.secondary)
+                            .disabled(!chatActionAvailable)
+                            .help(isGeneratingResponse ? "Stop generating" : "Run prompt")
+                            .pointingHandCursor(enabled: chatActionAvailable)
                         }
                     }
                 }
@@ -781,6 +836,17 @@ struct ContentView: View {
             && !chatPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var chatActionAvailable: Bool {
+        isGeneratingResponse || canSendChatMessage
+    }
+
+    private var validCustomTokenLimit: Int32? {
+        guard let limit = Int32(customTokenLimit), limit > 0 else {
+            return nil
+        }
+        return limit
+    }
+
     private var junoEnabled: Binding<Bool> {
         Binding(
             get: { chatEngine == .juno },
@@ -796,27 +862,59 @@ struct ContentView: View {
         submittedChatPrompt = prompt
         chatPrompt = ""
         chatResponse = nil
+        streamedChatResponse = ""
         chatError = nil
         isGeneratingResponse = true
+        let cancellation = ChatCancellation()
+        chatCancellation = cancellation
+        let maximumTokens = chatMaximumTokens
 
         Task {
             do {
                 let engine = chatEngine
                 let response = try await Task.detached(priority: .userInitiated) {
-                    try ChatRunner.generate(modelURL: modelURL, prompt: prompt, engine: engine)
+                    try ChatRunner.generate(
+                        modelURL: modelURL,
+                        prompt: prompt,
+                        engine: engine,
+                        maximumTokens: maximumTokens,
+                        cancellation: cancellation
+                    ) { text in
+                        DispatchQueue.main.async {
+                            if chatCancellation === cancellation {
+                                streamedChatResponse = text
+                            }
+                        }
+                    }
                 }.value
-                chatResponse = response
+                if chatCancellation === cancellation {
+                    chatResponse = response
+                    streamedChatResponse = response.text
+                }
             } catch {
-                chatError = error.localizedDescription
+                if chatCancellation === cancellation {
+                    chatError = error.localizedDescription
+                }
             }
-            isGeneratingResponse = false
+            if chatCancellation === cancellation {
+                chatCancellation = nil
+                isGeneratingResponse = false
+            }
         }
     }
 
+    private func stopChatGeneration() {
+        chatCancellation?.cancel()
+    }
+
     private func resetChat() {
+        chatCancellation?.cancel()
+        chatCancellation = nil
         submittedChatPrompt = ""
         chatResponse = nil
+        streamedChatResponse = ""
         chatError = nil
+        isGeneratingResponse = false
     }
 
     private func chatResponseDetail(_ response: ChatResponse) -> String {

@@ -10,6 +10,11 @@ extern "C" {
 
 struct juno_model;
 
+typedef int32_t (*juno_token_callback)(
+    const char * bytes,
+    size_t size,
+    void * context);
+
 struct juno_benchmark_result {
     int32_t prompt_tokens;
     int32_t generated_tokens;
@@ -35,6 +40,14 @@ int juno_model_generate(
     int32_t threads,
     char * output,
     size_t output_capacity,
+    struct juno_benchmark_result * result);
+int juno_model_generate_stream(
+    struct juno_model * model,
+    const char * prompt,
+    int32_t maximum_tokens,
+    int32_t threads,
+    juno_token_callback callback,
+    void * callback_context,
     struct juno_benchmark_result * result);
 int juno_model_benchmark(
     struct juno_model * model,

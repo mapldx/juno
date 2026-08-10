@@ -16,6 +16,57 @@ struct ChatResponse: Sendable {
     let engine: ChatEngine
 }
 
+final class ChatCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    func cancel() {
+        lock.withLock {
+            cancelled = true
+        }
+    }
+
+    fileprivate var isCancelled: Bool {
+        lock.withLock { cancelled }
+    }
+}
+
+private final class ChatStream: @unchecked Sendable {
+    let cancellation: ChatCancellation
+    private let update: @Sendable (String) -> Void
+    private var data = Data()
+
+    init(cancellation: ChatCancellation, update: @escaping @Sendable (String) -> Void) {
+        self.cancellation = cancellation
+        self.update = update
+    }
+
+    var text: String {
+        String(decoding: data, as: UTF8.self)
+    }
+
+    func receive(_ bytes: UnsafePointer<CChar>?, size: Int) -> Int32 {
+        if let bytes, size > 0 {
+            data.append(UnsafeRawPointer(bytes).assumingMemoryBound(to: UInt8.self), count: size)
+            if let text = String(data: data, encoding: .utf8) {
+                update(text)
+            }
+        }
+        return cancellation.isCancelled ? 1 : 0
+    }
+}
+
+private func receiveChatToken(
+    _ bytes: UnsafePointer<CChar>?,
+    _ size: Int,
+    _ context: UnsafeMutableRawPointer?
+) -> Int32 {
+    guard let context else {
+        return 1
+    }
+    return Unmanaged<ChatStream>.fromOpaque(context).takeUnretainedValue().receive(bytes, size: size)
+}
+
 enum ChatError: LocalizedError {
     case modelLoadFailed
     case generationFailed(Int32)
@@ -31,9 +82,14 @@ enum ChatError: LocalizedError {
 }
 
 enum ChatRunner {
-    private static let maximumTokens: Int32 = 256
-
-    static func generate(modelURL: URL, prompt: String, engine: ChatEngine) throws -> ChatResponse {
+    static func generate(
+        modelURL: URL,
+        prompt: String,
+        engine: ChatEngine,
+        maximumTokens: Int32,
+        cancellation: ChatCancellation,
+        onUpdate: @escaping @Sendable (String) -> Void
+    ) throws -> ChatResponse {
         let access = modelURL.startAccessingSecurityScopedResource()
         defer {
             if access {
@@ -51,7 +107,6 @@ enum ChatRunner {
             juno_model_free(model)
         }
 
-        var output = [CChar](repeating: 0, count: 32_768)
         var result = juno_benchmark_result(
             prompt_tokens: 0,
             generated_tokens: 0,
@@ -60,28 +115,25 @@ enum ChatRunner {
             dispatch_count: 0,
             output_bytes: 0
         )
+        let stream = ChatStream(cancellation: cancellation, update: onUpdate)
+        let context = Unmanaged.passUnretained(stream).toOpaque()
         let status = prompt.withCString { prompt in
-            output.withUnsafeMutableBufferPointer { output in
-                juno_model_generate(
-                    model,
-                    prompt,
-                    maximumTokens,
-                    1,
-                    output.baseAddress,
-                    output.count,
-                    &result
-                )
-            }
+            juno_model_generate_stream(
+                model,
+                prompt,
+                maximumTokens,
+                1,
+                receiveChatToken,
+                context,
+                &result
+            )
         }
         guard status == 0 else {
             throw ChatError.generationFailed(status)
         }
 
-        let text = output.withUnsafeBufferPointer {
-            String(cString: $0.baseAddress!)
-        }
         return ChatResponse(
-            text: text,
+            text: stream.text,
             generatedTokens: result.generated_tokens,
             elapsedSeconds: result.elapsed_seconds,
             tokensPerSecond: result.tokens_per_second,
