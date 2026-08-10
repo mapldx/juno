@@ -2,16 +2,60 @@ import CryptoKit
 import Foundation
 
 struct BenchmarkRun: Sendable {
-    let generatedTokens: Int32
     let responseTokens: Int32
+    let response: String
+    let outputSHA256: String
+    let samples: [BenchmarkSample]
+
+    var tokensPerSecond: Double {
+        average(samples.map(\.tokensPerSecond))
+    }
+
+    var elapsedSeconds: Double {
+        average(samples.map(\.elapsedSeconds))
+    }
+
+    var dispatchCount: UInt64 {
+        guard !samples.isEmpty else {
+            return 0
+        }
+        return samples.reduce(0) { $0 + $1.dispatchCount } / UInt64(samples.count)
+    }
+
+    var energy: EnergyMeasurement? {
+        let measurements = samples.compactMap(\.energy)
+        guard measurements.count == samples.count else {
+            return nil
+        }
+        return EnergyMeasurement(
+            meanWatts: average(measurements.map(\.meanWatts)),
+            joulesPerToken: average(measurements.map(\.joulesPerToken))
+        )
+    }
+
+    var energyVariation: Double? {
+        variation(samples.compactMap { $0.energy?.joulesPerToken })
+    }
+
+    var throughputVariation: Double? {
+        variation(samples.map(\.tokensPerSecond))
+    }
+}
+
+struct BenchmarkSample: Sendable {
+    let generatedTokens: Int32
     let tokensPerSecond: Double
     let elapsedSeconds: Double
     let dispatchCount: UInt64
-    let response: String
-    let outputSHA256: String
     let startedAt: Date
     let finishedAt: Date
     var energy: EnergyMeasurement?
+}
+
+struct BenchmarkProgress: Sendable {
+    let pass: Int
+    let total: Int
+    let engine: String
 }
 
 struct BenchmarkComparison: Sendable {
@@ -23,7 +67,8 @@ struct BenchmarkComparison: Sendable {
     }
 
     var junoDispatchVerified: Bool {
-        native.dispatchCount == 0 && juno.dispatchCount > 0
+        native.samples.allSatisfy { $0.dispatchCount == 0 }
+            && juno.samples.allSatisfy { $0.dispatchCount > 0 }
     }
 
     var speedChange: Double {
@@ -31,11 +76,49 @@ struct BenchmarkComparison: Sendable {
     }
 
     var energyChange: Double? {
-        guard let nativeEnergy = native.energy, let junoEnergy = juno.energy else {
+        guard energyStable == true, let nativeEnergy = native.energy, let junoEnergy = juno.energy else {
             return nil
         }
         return junoEnergy.joulesPerToken / nativeEnergy.joulesPerToken - 1
     }
+
+    var throughputStable: Bool? {
+        guard
+            let nativeThroughputVariation = native.throughputVariation,
+            let junoThroughputVariation = juno.throughputVariation
+        else {
+            return nil
+        }
+        return max(nativeThroughputVariation, junoThroughputVariation) <= 0.10
+    }
+
+    var energyStable: Bool? {
+        guard
+            native.energy != nil,
+            juno.energy != nil,
+            throughputStable == true,
+            let nativeEnergyVariation = native.energyVariation,
+            let junoEnergyVariation = juno.energyVariation
+        else {
+            return native.energy == nil || juno.energy == nil ? nil : false
+        }
+        return max(nativeEnergyVariation, junoEnergyVariation) <= 0.10
+    }
+}
+
+private func average(_ values: [Double]) -> Double {
+    values.isEmpty ? 0 : values.reduce(0, +) / Double(values.count)
+}
+
+private func variation(_ values: [Double]) -> Double? {
+    guard values.count > 1 else {
+        return nil
+    }
+    let mean = average(values)
+    guard mean > 0, let minimum = values.min(), let maximum = values.max() else {
+        return nil
+    }
+    return (maximum - minimum) / mean
 }
 
 enum BenchmarkError: LocalizedError {
@@ -56,13 +139,18 @@ enum BenchmarkRunner {
     private static let quickGeneratedTokens: Int32 = 64
     private static let energyGeneratedTokens: Int32 = 128
     private static let responseMaximumTokens: Int32 = 128
+    private static let warmupGeneratedTokens: Int32 = 16
     static let prompt = """
     Complete this story:
 
     Juno is a tiny jellyfish who lives inside a laptop. Every time someone asks for help, Juno
     """
 
-    static func run(modelURL: URL, measureEnergy: Bool) async throws -> BenchmarkComparison {
+    static func run(
+        modelURL: URL,
+        measureEnergy: Bool,
+        progress: @escaping @Sendable (BenchmarkProgress) -> Void
+    ) async throws -> BenchmarkComparison {
         let access = modelURL.startAccessingSecurityScopedResource()
         defer {
             if access {
@@ -77,30 +165,45 @@ enum BenchmarkRunner {
             nil
         }
         do {
-            var native = try run(
+            let totalPasses = measureEnergy ? 4 : 2
+            progress(BenchmarkProgress(pass: 1, total: totalPasses, engine: "Native"))
+            var native = try runModel(
                 modelURL: modelURL,
                 accelerated: false,
-                generatedTokens: generatedTokens
+                generatedTokens: generatedTokens,
+                includeResponse: true,
+                repetitions: 1,
+                nextPass: nil
             )
-            var juno = try run(
+            progress(BenchmarkProgress(pass: 2, total: totalPasses, engine: "Juno"))
+            var juno = try runModel(
                 modelURL: modelURL,
                 accelerated: true,
-                generatedTokens: generatedTokens
+                generatedTokens: generatedTokens,
+                includeResponse: true,
+                repetitions: measureEnergy ? 2 : 1,
+                nextPass: measureEnergy
+                    ? { progress(BenchmarkProgress(pass: 3, total: totalPasses, engine: "Juno")) }
+                    : nil
             )
+            if measureEnergy {
+                progress(BenchmarkProgress(pass: 4, total: totalPasses, engine: "Native"))
+                let finalNative = try runModel(
+                    modelURL: modelURL,
+                    accelerated: false,
+                    generatedTokens: generatedTokens,
+                    includeResponse: false,
+                    repetitions: 1,
+                    nextPass: nil
+                )
+                native.samples.append(contentsOf: finalNative.samples)
+            }
             if let sampler {
                 try await sampler.stop()
-                native.energy = try sampler.measurement(
-                    from: native.startedAt,
-                    to: native.finishedAt,
-                    tokens: Int(generatedTokens)
-                )
-                juno.energy = try sampler.measurement(
-                    from: juno.startedAt,
-                    to: juno.finishedAt,
-                    tokens: Int(generatedTokens)
-                )
+                try measure(&native, with: sampler)
+                try measure(&juno, with: sampler)
             }
-            return BenchmarkComparison(native: native, juno: juno)
+            return BenchmarkComparison(native: native.result, juno: juno.result)
         } catch {
             if let sampler {
                 try? await sampler.stop()
@@ -109,11 +212,14 @@ enum BenchmarkRunner {
         }
     }
 
-    private static func run(
+    private static func runModel(
         modelURL: URL,
         accelerated: Bool,
-        generatedTokens: Int32
-    ) throws -> BenchmarkRun {
+        generatedTokens: Int32,
+        includeResponse: Bool,
+        repetitions: Int,
+        nextPass: (() -> Void)?
+    ) throws -> PendingRun {
         let model = modelURL.path.withCString {
             juno_model_load($0, accelerated ? 1 : 0)
         }
@@ -124,17 +230,27 @@ enum BenchmarkRunner {
             juno_model_free(model)
         }
 
-        var responseOutput = [CChar](repeating: 0, count: 32_768)
-        var responseResult = juno_benchmark_result(
-            prompt_tokens: 0,
-            generated_tokens: 0,
-            elapsed_seconds: 0,
-            tokens_per_second: 0,
-            dispatch_count: 0,
-            output_bytes: 0
-        )
-        let responseStatus = prompt.withCString { prompt in
-            responseOutput.withUnsafeMutableBufferPointer { output in
+        var response: GeneratedResponse?
+        if includeResponse {
+            response = try generateResponse(with: model)
+        }
+
+        var samples: [BenchmarkSample] = []
+        for index in 0..<repetitions {
+            if index > 0 {
+                nextPass?()
+            }
+            _ = try benchmark(with: model, generatedTokens: warmupGeneratedTokens)
+            samples.append(try benchmark(with: model, generatedTokens: generatedTokens))
+        }
+        return PendingRun(response: response, samples: samples)
+    }
+
+    private static func generateResponse(with model: OpaquePointer) throws -> GeneratedResponse {
+        var output = [CChar](repeating: 0, count: 32_768)
+        var result = emptyResult()
+        let status = prompt.withCString { prompt in
+            output.withUnsafeMutableBufferPointer { output in
                 juno_model_generate(
                     model,
                     prompt,
@@ -142,23 +258,28 @@ enum BenchmarkRunner {
                     1,
                     output.baseAddress,
                     output.count,
-                    &responseResult
+                    &result
                 )
             }
         }
-        guard responseStatus == 0 else {
-            throw BenchmarkError.generationFailed(responseStatus)
+        guard status == 0 else {
+            throw BenchmarkError.generationFailed(status)
         }
+        let text = output.withUnsafeBufferPointer {
+            String(cString: $0.baseAddress!)
+        }
+        let digest = SHA256.hash(data: Data(text.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+        return GeneratedResponse(tokens: result.generated_tokens, text: text, sha256: digest)
+    }
 
+    private static func benchmark(
+        with model: OpaquePointer,
+        generatedTokens: Int32
+    ) throws -> BenchmarkSample {
         var benchmarkOutput = [CChar](repeating: 0, count: 32_768)
-        var result = juno_benchmark_result(
-            prompt_tokens: 0,
-            generated_tokens: 0,
-            elapsed_seconds: 0,
-            tokens_per_second: 0,
-            dispatch_count: 0,
-            output_bytes: 0
-        )
+        var result = emptyResult()
         let startedAt = Date()
         let status = prompt.withCString { prompt in
             benchmarkOutput.withUnsafeMutableBufferPointer { output in
@@ -177,25 +298,56 @@ enum BenchmarkRunner {
         guard status == 0 else {
             throw BenchmarkError.generationFailed(status)
         }
-
-        let response = responseOutput.withUnsafeBufferPointer {
-            String(cString: $0.baseAddress!)
-        }
-        let digest = SHA256.hash(data: Data(response.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
-
-        return BenchmarkRun(
+        return BenchmarkSample(
             generatedTokens: result.generated_tokens,
-            responseTokens: responseResult.generated_tokens,
             tokensPerSecond: result.tokens_per_second,
             elapsedSeconds: result.elapsed_seconds,
             dispatchCount: result.dispatch_count,
-            response: response,
-            outputSHA256: digest,
             startedAt: startedAt,
             finishedAt: finishedAt,
             energy: nil
+        )
+    }
+
+    private static func measure(_ run: inout PendingRun, with sampler: EnergySampler) throws {
+        for index in run.samples.indices {
+            let sample = run.samples[index]
+            run.samples[index].energy = try sampler.measurement(
+                from: sample.startedAt,
+                to: sample.finishedAt,
+                tokens: Int(sample.generatedTokens)
+            )
+        }
+    }
+
+    private static func emptyResult() -> juno_benchmark_result {
+        juno_benchmark_result(
+            prompt_tokens: 0,
+            generated_tokens: 0,
+            elapsed_seconds: 0,
+            tokens_per_second: 0,
+            dispatch_count: 0,
+            output_bytes: 0
+        )
+    }
+}
+
+private struct GeneratedResponse {
+    let tokens: Int32
+    let text: String
+    let sha256: String
+}
+
+private struct PendingRun {
+    let response: GeneratedResponse?
+    var samples: [BenchmarkSample]
+
+    var result: BenchmarkRun {
+        BenchmarkRun(
+            responseTokens: response?.tokens ?? 0,
+            response: response?.text ?? "",
+            outputSHA256: response?.sha256 ?? "",
+            samples: samples
         )
     }
 }

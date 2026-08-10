@@ -11,7 +11,7 @@ struct ContentView: View {
 
     private enum BenchmarkState {
         case idle
-        case running
+        case running(BenchmarkProgress)
         case complete(BenchmarkComparison)
         case failed(String)
 
@@ -176,12 +176,28 @@ struct ContentView: View {
                     switch benchmarkState {
                     case .idle, .complete:
                         EmptyView()
-                    case .running:
-                        HStack(spacing: 10) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text("Running native and Juno…")
-                                .foregroundStyle(.secondary)
+                    case .running(let progress):
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text(benchmarkProgressTitle(progress))
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            if measureEnergy {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    ProgressView(
+                                        value: Double(max(0, progress.pass - 1)),
+                                        total: Double(progress.total)
+                                    )
+                                    .frame(maxWidth: 260)
+
+                                    Text("Avoid heavy work until the benchmark finishes.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                         }
                     case .failed(let message):
                         Label(message, systemImage: "exclamationmark.triangle.fill")
@@ -334,7 +350,7 @@ struct ContentView: View {
                 .toggleStyle(.checkbox)
                 .disabled(benchmarkState.isRunning)
 
-            Text("Measures CPU and GPU energy with Apple’s powermetrics. macOS will ask for administrator access when the benchmark starts.")
+            Text("Runs Native and Juno twice with Apple’s powermetrics. This may take several minutes; avoid heavy work until it finishes. macOS will ask for administrator access.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -458,21 +474,36 @@ struct ContentView: View {
         guard let modelURL else {
             return
         }
-        benchmarkState = .running
         let shouldMeasureEnergy = measureEnergy
+        benchmarkState = .running(BenchmarkProgress(
+            pass: 0,
+            total: shouldMeasureEnergy ? 4 : 2,
+            engine: ""
+        ))
         Task {
             do {
                 let comparison = try await Task.detached(priority: .userInitiated) {
                     try await BenchmarkRunner.run(
                         modelURL: modelURL,
                         measureEnergy: shouldMeasureEnergy
-                    )
+                    ) { progress in
+                        DispatchQueue.main.async {
+                            benchmarkState = .running(progress)
+                        }
+                    }
                 }.value
                 benchmarkState = .complete(comparison)
             } catch {
                 benchmarkState = .failed(error.localizedDescription)
             }
         }
+    }
+
+    private func benchmarkProgressTitle(_ progress: BenchmarkProgress) -> String {
+        guard progress.pass > 0 else {
+            return measureEnergy ? "Preparing energy measurement…" : "Preparing benchmark…"
+        }
+        return "Pass \(progress.pass) of \(progress.total) · Measuring \(progress.engine)"
     }
 
     private var usesDemoModel: Bool {

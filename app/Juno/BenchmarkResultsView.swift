@@ -53,35 +53,44 @@ struct BenchmarkResultsView: View {
             if let energySummary {
                 Text(energySummary)
                     .font(.title2.weight(.medium))
+                    .foregroundStyle(comparison.energyStable == false ? Color.orange : Color.primary)
             }
         }
     }
 
     private var comparisonTable: some View {
-        Grid(alignment: .leading, horizontalSpacing: 34, verticalSpacing: 10) {
-            GridRow {
-                Text("")
-                Text("Native")
-                Text("Juno")
+        VStack(alignment: .leading, spacing: 8) {
+            Grid(alignment: .leading, horizontalSpacing: 34, verticalSpacing: 10) {
+                GridRow {
+                    Text("")
+                    Text("Native")
+                    Text("Juno")
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+                tableRow("Decode throughput", native: throughput(comparison.native), juno: throughput(comparison.juno))
+                tableRow("Decode time", native: elapsed(comparison.native), juno: elapsed(comparison.juno))
+
+                if let nativeEnergy = comparison.native.energy, let junoEnergy = comparison.juno.energy {
+                    tableRow("Average power", native: watts(nativeEnergy), juno: watts(junoEnergy))
+                    tableRow("Run energy", native: energy(nativeEnergy), juno: energy(junoEnergy))
+                }
+
+                tableRow(
+                    "SME2 dispatches",
+                    native: comparison.native.dispatchCount.formatted(),
+                    juno: comparison.juno.dispatchCount.formatted()
+                )
             }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
+            .monospacedDigit()
 
-            tableRow("Throughput", native: throughput(comparison.native), juno: throughput(comparison.juno))
-            tableRow("Elapsed", native: elapsed(comparison.native), juno: elapsed(comparison.juno))
-
-            if let nativeEnergy = comparison.native.energy, let junoEnergy = comparison.juno.energy {
-                tableRow("Power", native: watts(nativeEnergy), juno: watts(junoEnergy))
-                tableRow("Energy", native: energy(nativeEnergy), juno: energy(junoEnergy))
+            if comparison.energyStable != nil {
+                Text("Power and energy include prompt processing and generation.")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
             }
-
-            tableRow(
-                "SME2 dispatches",
-                native: comparison.native.dispatchCount.formatted(),
-                juno: comparison.juno.dispatchCount.formatted()
-            )
         }
-        .monospacedDigit()
     }
 
     private var proofLine: some View {
@@ -97,6 +106,14 @@ struct BenchmarkResultsView: View {
                 systemImage: comparison.junoDispatchVerified ? "checkmark.circle.fill" : "xmark.circle.fill"
             )
             .foregroundStyle(comparison.junoDispatchVerified ? Color.green : Color.red)
+
+            if let measurementStatus {
+                Label(
+                    measurementStatus.title,
+                    systemImage: measurementStatus.valid ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                )
+                .foregroundStyle(measurementStatus.valid ? Color.green : Color.orange)
+            }
         }
         .font(.subheadline.weight(.medium))
     }
@@ -143,6 +160,9 @@ struct BenchmarkResultsView: View {
     }
 
     private var speedSummary: String {
+        if comparison.throughputStable == false {
+            return "Performance results varied"
+        }
         let change = comparison.speedChange
         let percentage = abs(change * 100).formatted(.number.precision(.fractionLength(1)))
         let direction = change >= 0 ? "faster" : "slower"
@@ -150,6 +170,9 @@ struct BenchmarkResultsView: View {
     }
 
     private var energySummary: String? {
+        if comparison.energyStable == false {
+            return "Energy result was inconclusive"
+        }
         guard let change = comparison.energyChange else {
             return nil
         }
@@ -159,6 +182,12 @@ struct BenchmarkResultsView: View {
     }
 
     private var impactSummary: String {
+        if comparison.throughputStable == false {
+            return "Performance changed between repeated runs. Avoid heavy work and run the benchmark again."
+        }
+        if comparison.energyStable == false {
+            return "Throughput repeated consistently, but system power changed during the run."
+        }
         if
             let nativeEnergy = comparison.native.energy,
             let junoEnergy = comparison.juno.energy,
@@ -175,6 +204,19 @@ struct BenchmarkResultsView: View {
         let percentage = abs(change * 100).formatted(.number.precision(.fractionLength(1)))
         let direction = change >= 0 ? "more" : "less"
         return "Juno generated \(percentage)% \(direction) text per second."
+    }
+
+    private var measurementStatus: (title: String, valid: Bool)? {
+        guard let throughputStable = comparison.throughputStable else {
+            return nil
+        }
+        if !throughputStable {
+            return ("Performance varied", false)
+        }
+        if comparison.energyStable == false {
+            return ("Energy varied", false)
+        }
+        return ("Measurements agree", true)
     }
 
     private func throughput(_ run: BenchmarkRun) -> String {
