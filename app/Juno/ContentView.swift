@@ -1,10 +1,12 @@
 import AppKit
 import Darwin
 import Foundation
+import MarkdownUI
 import SwiftUI
 
 struct ContentView: View {
     private enum Destination {
+        case chat
         case benchmark
         case hardware
     }
@@ -24,7 +26,10 @@ struct ContentView: View {
         }
     }
 
-    @State private var destination = Destination.benchmark
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var playgroundComposer
+
+    @State private var destination = Destination.chat
     @State private var modelURL: URL? = DemoModel.isDownloaded ? DemoModel.localURL : nil
     @State private var benchmarkState = BenchmarkState.idle
     @State private var isDownloadingModel = false
@@ -33,6 +38,14 @@ struct ContentView: View {
     @State private var modelError: String?
     @State private var measureEnergy = false
     @State private var isShowingRemoveDemoModelConfirmation = false
+    @State private var chatPrompt = ""
+    @State private var chatEngine = ChatEngine.juno
+    @State private var submittedChatPrompt = ""
+    @State private var chatResponse: ChatResponse?
+    @State private var chatError: String?
+    @State private var isGeneratingResponse = false
+    @State private var recentModelURLs = RecentModels.load()
+    @State private var modelMetadata: [URL: ModelMetadata] = [:]
 
     private let available: Bool
     private let vectorLength: Int
@@ -63,6 +76,8 @@ struct ContentView: View {
 
             Group {
                 switch destination {
+                case .chat:
+                    chat
                 case .benchmark:
                     benchmark
                 case .hardware:
@@ -72,6 +87,9 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 820, minHeight: 560)
+        .task {
+            await loadModelMetadata()
+        }
     }
 
     private var destinations: some View {
@@ -96,6 +114,13 @@ struct ContentView: View {
             .padding(.bottom, 18)
 
             destinationRow(
+                title: "Playground",
+                detail: "Try one local prompt",
+                symbol: "bubble.left.and.bubble.right",
+                destination: .chat
+            )
+
+            destinationRow(
                 title: "Benchmark",
                 detail: "Compare native and Juno",
                 symbol: "gauge.with.dots.needle.67percent",
@@ -113,6 +138,235 @@ struct ContentView: View {
         }
         .padding(12)
         .padding(.top, 12)
+    }
+
+    private var chat: some View {
+        VStack(spacing: 0) {
+            if modelURL != nil && submittedChatPrompt.isEmpty {
+                playgroundInitialState
+            } else {
+                chatConversation
+
+                if modelURL != nil {
+                    chatComposer(centered: false)
+                }
+            }
+        }
+        .animation(
+            reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 1),
+            value: submittedChatPrompt.isEmpty
+        )
+    }
+
+    private var playgroundInitialState: some View {
+        VStack(spacing: 14) {
+            HStack {
+                Spacer(minLength: 24)
+
+                Text("What would you like to run?")
+                    .font(.title2.weight(.semibold))
+                    .padding(.horizontal, 4)
+                    .frame(maxWidth: 720, alignment: .leading)
+
+                Spacer(minLength: 24)
+            }
+
+            chatComposer(centered: true)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 32)
+        .padding(.bottom, 36)
+    }
+
+    @ViewBuilder
+    private var chatConversation: some View {
+        if modelURL == nil {
+            VStack(spacing: 14) {
+                Image(systemName: "shippingbox")
+                    .font(.system(size: 34))
+                    .foregroundStyle(.secondary)
+
+                VStack(spacing: 5) {
+                    Text("Choose a local model")
+                        .font(.title3.weight(.semibold))
+                    Text("Use Juno’s example model or select a GGUF from this Mac.")
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 10) {
+                    Button("Choose Model…", action: chooseModel)
+                        .pointingHandCursor()
+                    Button("Download Example Model", action: downloadDemoModel)
+                        .buttonStyle(.borderedProminent)
+                        .pointingHandCursor()
+                }
+
+                if isDownloadingModel {
+                    modelDownloadStatus
+                }
+
+                if let modelError {
+                    Label(modelError, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(32)
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 28) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Prompt")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+
+                        Text(submittedChatPrompt)
+                            .font(.title2.weight(.semibold))
+                            .textSelection(.enabled)
+                    }
+
+                    Divider()
+
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack {
+                            Text(chatResponse?.engine.rawValue ?? chatEngine.rawValue)
+                                .font(.headline)
+
+                            Spacer()
+
+                            if let chatResponse {
+                                Text(chatResponseDetail(chatResponse))
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                                    .monospacedDigit()
+                            }
+                        }
+
+                        if isGeneratingResponse {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("Generating response…")
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else if let chatError {
+                            Label(chatError, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.red)
+                        } else if let chatResponse {
+                            let response = chatResponse.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            Markdown(response.isEmpty
+                                     ? "The model stopped without generating a response."
+                                     : visibleChatResponse(response))
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+                .frame(maxWidth: 720, alignment: .leading)
+                .padding(.horizontal, 40)
+                .padding(.top, 36)
+                .padding(.bottom, 32)
+                .frame(maxWidth: .infinity, alignment: .top)
+            }
+        }
+    }
+
+    private func chatComposer(centered: Bool) -> some View {
+        HStack {
+            Spacer(minLength: 24)
+
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 14) {
+                    TextField("Enter a prompt", text: $chatPrompt, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .lineLimit(centered ? 2...5 : 1...4)
+                        .padding(.trailing, centered ? 52 : 0)
+                        .onSubmit(sendChatMessage)
+
+                    HStack(spacing: 10) {
+                        Toggle("Enable Juno", isOn: junoEnabled)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .fixedSize()
+                            .disabled(isGeneratingResponse)
+                            .pointingHandCursor(enabled: !isGeneratingResponse)
+
+                        Spacer(minLength: 24)
+
+                        HStack(spacing: 12) {
+                            Menu {
+                                Picker("Model", selection: selectedModel) {
+                                    ForEach(modelMenuURLs, id: \.standardizedFileURL) { url in
+                                        Text(modelMenuTitle(url))
+                                            .tag(Optional(url))
+                                    }
+                                }
+                                .pickerStyle(.inline)
+                                .labelsHidden()
+
+                                Divider()
+                                Button("Choose Model…", action: chooseModel)
+                            } label: {
+                                Text("\(selectedModelDisplayName)  \(Image(systemName: "chevron.down"))")
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .frame(maxWidth: 240)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .disabled(isGeneratingResponse)
+                            .help(modelURL?.lastPathComponent ?? "Choose model")
+                            .pointingHandCursor(enabled: !isGeneratingResponse)
+
+                            Button(action: sendChatMessage) {
+                                Image(systemName: "arrow.up.circle.fill")
+                                    .font(.system(size: 24))
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(canSendChatMessage ? Color.accentColor : Color.secondary)
+                            .disabled(!canSendChatMessage)
+                            .help("Run prompt")
+                            .pointingHandCursor(enabled: canSendChatMessage)
+                        }
+                    }
+                }
+                .padding(14)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16)
+                        .strokeBorder(.separator.opacity(0.45))
+                }
+                .overlay(alignment: .topTrailing) {
+                    if centered {
+                        Image("JunoMascot")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 52, height: 52)
+                            .offset(x: -18, y: -28)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .matchedGeometryEffect(id: "playground-composer", in: playgroundComposer)
+
+                Text(centered ? "Runs locally on this Mac." : "Each run starts fresh.")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 4)
+            }
+            .frame(maxWidth: 720)
+
+            Spacer(minLength: 24)
+        }
+        .padding(.top, centered ? 0 : 12)
+        .padding(.bottom, centered ? 0 : 14)
+        .background {
+            if !centered {
+                Rectangle().fill(.ultraThinMaterial)
+            }
+        }
     }
 
     private func destinationRow(
@@ -269,6 +523,7 @@ struct ContentView: View {
         }
         .padding(16)
         .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
+        .disabled(benchmarkState.isRunning || isGeneratingResponse)
         .alert("Remove downloaded model?", isPresented: $isShowingRemoveDemoModelConfirmation) {
             Button("Cancel", role: .cancel) {}
             Button("Remove Model", role: .destructive, action: removeDemoModel)
@@ -406,15 +661,30 @@ struct ContentView: View {
     }
 
     private func chooseModel() {
+        guard !benchmarkState.isRunning, !isGeneratingResponse else {
+            return
+        }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.data]
         panel.prompt = "Choose Model"
         if panel.runModal() == .OK {
-            modelURL = panel.url
-            modelError = nil
-            benchmarkState = .idle
+            guard let url = panel.url else {
+                return
+            }
+            recentModelURLs = RecentModels.remember(url)
+            selectModel(url)
+        }
+    }
+
+    private func selectModel(_ url: URL) {
+        modelURL = url
+        modelError = nil
+        benchmarkState = .idle
+        resetChat()
+        Task {
+            await loadModelMetadata(for: [url])
         }
     }
 
@@ -423,6 +693,7 @@ struct ContentView: View {
             modelURL = DemoModel.localURL
             modelError = nil
             benchmarkState = .idle
+            resetChat()
             return
         }
 
@@ -431,12 +702,15 @@ struct ContentView: View {
         modelError = nil
         modelDownloadTask = Task {
             do {
-                modelURL = try await DemoModel.download { progress in
+                let downloadedURL = try await DemoModel.download { progress in
                     Task { @MainActor in
                         modelDownloadProgress = progress
                     }
                 }
+                modelURL = downloadedURL
+                await loadModelMetadata(for: [downloadedURL])
                 benchmarkState = .idle
+                resetChat()
             } catch is CancellationError {
             } catch {
                 modelError = error.localizedDescription
@@ -457,6 +731,7 @@ struct ContentView: View {
             modelURL = nil
             modelError = nil
             benchmarkState = .idle
+            resetChat()
         } catch {
             modelError = error.localizedDescription
         }
@@ -499,6 +774,72 @@ struct ContentView: View {
         }
     }
 
+    private var canSendChatMessage: Bool {
+        modelURL != nil
+            && available
+            && !isGeneratingResponse
+            && !chatPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var junoEnabled: Binding<Bool> {
+        Binding(
+            get: { chatEngine == .juno },
+            set: { chatEngine = $0 ? .juno : .native }
+        )
+    }
+
+    private func sendChatMessage() {
+        guard let modelURL, canSendChatMessage else {
+            return
+        }
+        let prompt = chatPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        submittedChatPrompt = prompt
+        chatPrompt = ""
+        chatResponse = nil
+        chatError = nil
+        isGeneratingResponse = true
+
+        Task {
+            do {
+                let engine = chatEngine
+                let response = try await Task.detached(priority: .userInitiated) {
+                    try ChatRunner.generate(modelURL: modelURL, prompt: prompt, engine: engine)
+                }.value
+                chatResponse = response
+            } catch {
+                chatError = error.localizedDescription
+            }
+            isGeneratingResponse = false
+        }
+    }
+
+    private func resetChat() {
+        submittedChatPrompt = ""
+        chatResponse = nil
+        chatError = nil
+    }
+
+    private func chatResponseDetail(_ response: ChatResponse) -> String {
+        var details = [
+            "\(response.generatedTokens) tokens",
+            response.elapsedSeconds.formatted(.number.precision(.fractionLength(2))) + " s",
+            response.tokensPerSecond.formatted(.number.precision(.fractionLength(1))) + " t/s",
+            response.engine.rawValue
+        ]
+        if response.engine == .juno, response.dispatchCount > 0 {
+            details.append("SME2 verified")
+        }
+        return details.joined(separator: " · ")
+    }
+
+    private func visibleChatResponse(_ response: String) -> String {
+        response.replacingOccurrences(
+            of: #"(?s)<think>.*?</think>\s*"#,
+            with: "",
+            options: .regularExpression
+        )
+    }
+
     private func benchmarkProgressTitle(_ progress: BenchmarkProgress) -> String {
         guard progress.pass > 0 else {
             return measureEnergy ? "Preparing energy measurement…" : "Preparing benchmark…"
@@ -512,6 +853,72 @@ struct ContentView: View {
 
     private var customModelURL: URL? {
         usesDemoModel ? nil : modelURL
+    }
+
+    private var selectedModelDisplayName: String {
+        guard let modelURL else {
+            return "Choose Model"
+        }
+        return modelDisplayName(modelURL)
+    }
+
+    private var selectedModel: Binding<URL?> {
+        Binding(
+            get: { modelURL },
+            set: { url in
+                if let url {
+                    selectModel(url)
+                }
+            }
+        )
+    }
+
+    private var modelMenuURLs: [URL] {
+        guard let modelURL else {
+            return []
+        }
+
+        var urls = [modelURL]
+        urls.append(contentsOf: recentModelURLs.filter {
+            $0.standardizedFileURL != modelURL.standardizedFileURL
+                && $0.standardizedFileURL != DemoModel.localURL.standardizedFileURL
+        })
+        if DemoModel.isDownloaded,
+           modelURL.standardizedFileURL != DemoModel.localURL.standardizedFileURL {
+            urls.append(DemoModel.localURL)
+        }
+        return urls
+    }
+
+    private func modelMenuTitle(_ url: URL) -> String {
+        let name = modelDisplayName(url)
+        guard let metadata = modelMetadata[url.standardizedFileURL] else {
+            return name
+        }
+        let quantization = metadata.quantization.components(separatedBy: " - ").first
+            ?? metadata.quantization
+        let detail = metadata.supportsJuno ? quantization : "\(quantization) · Native only"
+        return "\(name) · \(detail)"
+    }
+
+    private func modelDisplayName(_ url: URL) -> String {
+        url.standardizedFileURL == DemoModel.localURL.standardizedFileURL
+            ? DemoModel.name
+            : url.deletingPathExtension().lastPathComponent
+    }
+
+    private func loadModelMetadata(for candidates: [URL]? = nil) async {
+        let urls = (candidates ?? [DemoModel.localURL] + recentModelURLs).filter {
+            FileManager.default.fileExists(atPath: $0.path)
+        }
+        let values = await Task.detached(priority: .utility) {
+            urls.reduce(into: [URL: ModelMetadata]()) { result, url in
+                if let metadata = ModelMetadata.read(from: url) {
+                    result[url.standardizedFileURL] = metadata
+                }
+            }
+        }.value
+        modelMetadata.merge(values) { _, latest in latest }
     }
 
     private var architecture: String {
@@ -544,9 +951,9 @@ struct ContentView: View {
 }
 
 private extension View {
-    func pointingHandCursor() -> some View {
+    func pointingHandCursor(enabled: Bool = true) -> some View {
         onHover { isHovering in
-            (isHovering ? NSCursor.pointingHand : NSCursor.arrow).set()
+            (isHovering && enabled ? NSCursor.pointingHand : NSCursor.arrow).set()
         }
         .onDisappear {
             NSCursor.arrow.set()

@@ -2,6 +2,7 @@
 #include "juno/sme2.h"
 
 #include "ggml-backend.h"
+#include "gguf.h"
 #include "llama.h"
 
 #include <algorithm>
@@ -69,6 +70,36 @@ int juno_model_description(const struct juno_model * model, char * buffer, size_
         return -1;
     }
     return llama_model_desc(model->value, buffer, size);
+}
+
+int juno_model_quantization(const char * path, char * buffer, size_t size, int * accelerated) {
+    if (!path || !buffer || size == 0 || !accelerated) {
+        return -1;
+    }
+
+    gguf_context * context = gguf_init_from_file(path, {true, nullptr});
+    if (!context) {
+        return -1;
+    }
+
+    const int64_t key = gguf_find_key(context, "general.file_type");
+    if (key < 0 || gguf_get_kv_type(context, key) != GGUF_TYPE_UINT32) {
+        gguf_free(context);
+        return -1;
+    }
+
+    const llama_ftype file_type = static_cast<llama_ftype>(gguf_get_val_u32(context, key));
+    const char * name = llama_ftype_name(file_type);
+    const size_t length = std::strlen(name);
+    if (length >= size) {
+        gguf_free(context);
+        return -1;
+    }
+
+    std::memcpy(buffer, name, length + 1);
+    *accelerated = file_type == LLAMA_FTYPE_MOSTLY_Q2_K || file_type == LLAMA_FTYPE_MOSTLY_IQ2_S;
+    gguf_free(context);
+    return 0;
 }
 
 static int append_token_piece(const llama_vocab * vocab, llama_token token, std::string & output) {

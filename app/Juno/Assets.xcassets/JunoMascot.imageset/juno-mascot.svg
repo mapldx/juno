@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <mask id="face">
+    <rect width="512" height="512" fill="#FFFFFF"/>
+    <circle cx="218" cy="224" r="14" fill="#000000"/>
+    <circle cx="294" cy="224" r="14" fill="#000000"/>
+    <path
+      fill="none"
+      stroke="#000000"
+      stroke-linecap="round"
+      stroke-width="13"
+      d="M219 268C240 291 272 291 293 268"
+    />
+  </mask>
+
+  <g mask="url(#face)">
+    <path
+      fill="#FF5A1F"
+      d="M118 265C118 157 179 96 256 96C333 96 394 157 394 265C394 304 372 326 337 332H175C140 326 118 304 118 265Z"
+    />
+    <path
+      fill="none"
+      stroke="#FF5A1F"
+      stroke-linecap="round"
+      stroke-width="34"
+      d="M179 319C179 348 183 371 164 397M230 319C230 353 222 376 211 400M282 319C282 353 290 376 301 400M333 319C333 348 329 371 348 397"
+    />
+  </g>
+</svg>

@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		A10000000000000000000002 /* libjuno-runtime.dylib in Frameworks */ = {isa = PBXBuildFile; fileRef = A10000000000000000000001 /* libjuno-runtime.dylib */; };
 		A10000000000000000000003 /* libjuno-runtime.dylib in Embed Libraries */ = {isa = PBXBuildFile; fileRef = A10000000000000000000001 /* libjuno-runtime.dylib */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		A20000000000000000000001 /* MarkdownUI in Frameworks */ = {isa = PBXBuildFile; productRef = A20000000000000000000003 /* MarkdownUI */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -44,6 +45,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000002 /* libjuno-runtime.dylib in Frameworks */,
+				A20000000000000000000001 /* MarkdownUI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -88,6 +90,7 @@
 			);
 			name = Juno;
 			packageProductDependencies = (
+				A20000000000000000000003 /* MarkdownUI */,
 			);
 			productName = Juno;
 			productReference = 3BEB2F0530280BE400B5D82B /* Juno.app */;
@@ -119,6 +122,9 @@
 			minimizedProjectReferenceProxies = 1;
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 3BEB2F0630280BE400B5D82B /* Products */;
+			packageReferences = (
+				A20000000000000000000002 /* XCRemoteSwiftPackageReference "swift-markdown-ui" */,
+			);
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
@@ -348,6 +354,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		A20000000000000000000002 /* XCRemoteSwiftPackageReference "swift-markdown-ui" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/gonzalezreal/swift-markdown-ui";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 2.0.2;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A20000000000000000000003 /* MarkdownUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A20000000000000000000002 /* XCRemoteSwiftPackageReference "swift-markdown-ui" */;
+			productName = MarkdownUI;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 3BEB2EFD30280BE400B5D82B /* Project object */;
 }
