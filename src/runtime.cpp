@@ -39,6 +39,7 @@ struct juno_model * juno_model_load(const char * path, int accelerated) {
 
     setenv("GGML_JUNO_Q2_K", accelerated ? "1" : "0", 1);
     setenv("GGML_JUNO_IQ2_S", accelerated ? "1" : "0", 1);
+    setenv("GGML_JUNO_RELEASE_SOURCE_PAGES", accelerated ? "1" : "0", 1);
 
     llama_model_params params = llama_model_default_params();
     params.n_gpu_layers = 0;
