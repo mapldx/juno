@@ -317,8 +317,11 @@ struct ContentView: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                             .fixedSize()
-                            .disabled(isGeneratingResponse)
-                            .pointingHandCursor(enabled: !isGeneratingResponse)
+                            .disabled(isGeneratingResponse || selectedModelJunoSupport == false)
+                            .help(selectedModelJunoSupport == false
+                                  ? "No Juno-compatible tensors were found in this model."
+                                  : "Use Juno’s SME2 path")
+                            .pointingHandCursor(enabled: !isGeneratingResponse && selectedModelJunoSupport != false)
 
                         Spacer(minLength: 24)
 
@@ -532,7 +535,9 @@ struct ContentView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
-                    .disabled(modelURL == nil || !available || benchmarkState.isRunning)
+                    .disabled(
+                        modelURL == nil || !available || selectedModelJunoSupport != true || benchmarkState.isRunning
+                    )
                 }
                 .frame(maxWidth: 720, alignment: .leading)
                 .padding(40)
@@ -558,6 +563,10 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
+
+                    Text(selectedModelEligibilityDescription)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
                 .layoutPriority(1)
 
@@ -973,6 +982,23 @@ struct ContentView: View {
         return modelMetadata[modelURL.standardizedFileURL]?.supportsThinking == true
     }
 
+    private var selectedModelJunoSupport: Bool? {
+        guard let modelURL else {
+            return nil
+        }
+        return modelMetadata[modelURL.standardizedFileURL]?.hasJunoEligibleTensors
+    }
+
+    private var selectedModelEligibilityDescription: String {
+        guard let modelURL, let metadata = modelMetadata[modelURL.standardizedFileURL] else {
+            return "Inspecting model…"
+        }
+        guard metadata.hasJunoEligibleTensors else {
+            return "Juno does not support this model’s weight formats yet."
+        }
+        return "Juno acceleration available"
+    }
+
     private var generationSettingsDescription: String {
         var description = "Generation settings · \(chatMaximumTokens) token maximum"
         if selectedModelSupportsThinking {
@@ -1038,7 +1064,7 @@ struct ContentView: View {
         }
         let quantization = metadata.quantization.components(separatedBy: " - ").first
             ?? metadata.quantization
-        let detail = metadata.supportsJuno ? quantization : "\(quantization) · Native only"
+        let detail = metadata.hasJunoEligibleTensors ? quantization : "\(quantization) · Native only"
         return "\(name) · \(detail)"
     }
 
@@ -1060,6 +1086,9 @@ struct ContentView: View {
             }
         }.value
         modelMetadata.merge(values) { _, latest in latest }
+        if let modelURL, modelMetadata[modelURL.standardizedFileURL]?.hasJunoEligibleTensors == false {
+            chatEngine = .native
+        }
     }
 
     private var architecture: String {

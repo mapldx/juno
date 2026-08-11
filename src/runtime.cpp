@@ -91,7 +91,7 @@ int juno_model_description(const struct juno_model * model, char * buffer, size_
 }
 
 int juno_model_quantization(const char * path, char * buffer, size_t size, int * accelerated) {
-    if (!path || !buffer || size == 0 || !accelerated) {
+    if (!path || !buffer || size == 0) {
         return -1;
     }
 
@@ -115,7 +115,9 @@ int juno_model_quantization(const char * path, char * buffer, size_t size, int *
     }
 
     std::memcpy(buffer, name, length + 1);
-    *accelerated = file_type == LLAMA_FTYPE_MOSTLY_Q2_K || file_type == LLAMA_FTYPE_MOSTLY_IQ2_S;
+    if (accelerated) {
+        *accelerated = file_type == LLAMA_FTYPE_MOSTLY_Q2_K || file_type == LLAMA_FTYPE_MOSTLY_IQ2_S;
+    }
     gguf_free(context);
     return 0;
 }
