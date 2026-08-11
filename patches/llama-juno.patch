@@ -412,13 +412,67 @@ index 9689ca3ce..900e6901b 100644
                             },
          /* .device  = */ ggml_backend_reg_dev_get(ggml_backend_cpu_reg(), 0),
 diff --git a/src/llama-mmap.cpp b/src/llama-mmap.cpp
-index ed572da7f..9a3883c38 100644
+index ed572da7f..dccc7c6f3 100644
 --- a/src/llama-mmap.cpp
 +++ b/src/llama-mmap.cpp
-@@ -623,6 +623,18 @@ llama_mmap::~llama_mmap() = default;
+@@ -487,13 +487,13 @@ struct llama_mmap::impl {
+         }
+     }
+ 
+-    void unmap_fragment(size_t first, size_t last) {
++    size_t unmap_fragment(size_t first, size_t last) {
+         int page_size = sysconf(_SC_PAGESIZE);
+         align_range(&first, &last, page_size);
+         size_t len = last - first;
+ 
+         if (len == 0) {
+-            return;
++            return 0;
+         }
+ 
+         GGML_ASSERT(first % page_size == 0);
+@@ -504,6 +504,7 @@ struct llama_mmap::impl {
+ 
+         if (munmap(next_page_start, len)) {
+             LLAMA_LOG_WARN("warning: munmap failed: %s\n", strerror(errno));
++            return 0;
+         }
+ 
+         std::vector<std::pair<size_t, size_t>> new_mapped_fragments;
+@@ -521,6 +522,7 @@ struct llama_mmap::impl {
+             }
+         }
+         mapped_fragments = std::move(new_mapped_fragments);
++        return len;
+     }
+ 
+     ~impl() {
+@@ -577,9 +579,10 @@ struct llama_mmap::impl {
+         }
+     }
+ 
+-    void unmap_fragment(size_t first, size_t last) {
++    size_t unmap_fragment(size_t first, size_t last) {
+         GGML_UNUSED(first);
+         GGML_UNUSED(last);
++        return 0;
+     }
+ 
+     ~impl() {
+@@ -605,7 +608,7 @@ struct llama_mmap::impl {
+         throw std::runtime_error("mmap not supported");
+     }
+ 
+-    void unmap_fragment(size_t first, size_t last) {
++    size_t unmap_fragment(size_t first, size_t last) {
+         GGML_UNUSED(first);
+         GGML_UNUSED(last);
+ 
+@@ -623,7 +626,19 @@ llama_mmap::~llama_mmap() = default;
  size_t llama_mmap::size() const { return pimpl->size; }
  void * llama_mmap::addr() const { return pimpl->addr; }
-
+ 
+-void llama_mmap::unmap_fragment(size_t first, size_t last) { pimpl->unmap_fragment(first, last); }
 +size_t llama_mmap::page_size() {
 +#ifdef _POSIX_MAPPED_FILES
 +    return (size_t) sysconf(_SC_PAGESIZE);
@@ -431,23 +485,27 @@ index ed572da7f..9a3883c38 100644
 +#endif
 +}
 +
- void llama_mmap::unmap_fragment(size_t first, size_t last) { pimpl->unmap_fragment(first, last); }
-
++size_t llama_mmap::unmap_fragment(size_t first, size_t last) { return pimpl->unmap_fragment(first, last); }
+ 
  #if defined(_POSIX_MEMLOCK_RANGE) || defined(_WIN32)
+ const bool llama_mmap::SUPPORTED  = true;
 diff --git a/src/llama-mmap.h b/src/llama-mmap.h
-index b7d5c61e9..fcc19e780 100644
+index b7d5c61e9..68295fcc6 100644
 --- a/src/llama-mmap.h
 +++ b/src/llama-mmap.h
-@@ -47,6 +47,7 @@ struct llama_mmap {
-
+@@ -47,8 +47,9 @@ struct llama_mmap {
+ 
      size_t size() const;
      void * addr() const;
 +    static size_t page_size();
-
-     void unmap_fragment(size_t first, size_t last);
-
+ 
+-    void unmap_fragment(size_t first, size_t last);
++    size_t unmap_fragment(size_t first, size_t last);
+ 
+     static const bool SUPPORTED;
+ 
 diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
-index b31e92e2d..fd25ce83c 100644
+index b31e92e2d..980b9dabe 100644
 --- a/src/llama-model-loader.cpp
 +++ b/src/llama-model-loader.cpp
 @@ -5,11 +5,13 @@
@@ -455,7 +513,7 @@ index b31e92e2d..fd25ce83c 100644
  #include "llama-hparams.h"
  #include "llama.h"
 +#include "source_pages.h"
-
+ 
  #include <algorithm>
  #include <array>
  #include <cinttypes>
@@ -472,22 +530,25 @@ index b31e92e2d..fd25ce83c 100644
 +        mmaps_repack_sources.resize(files.size());
          for (const auto & file : files) {
              bool is_numa = false;
-
-@@ -1410,6 +1414,9 @@ bool llama_model_loader::load_all_data(
+ 
+@@ -1410,6 +1414,12 @@ bool llama_model_loader::load_all_data(
      }
      GGML_ASSERT(size_data != 0 && "call init_mappings() first");
-
+ 
 +    const char * source_page_setting = std::getenv("GGML_JUNO_PLAN_SOURCE_PAGES");
 +    const bool plan_source_pages = source_page_setting && std::strcmp(source_page_setting, "0") != 0;
++    const char * release_source_page_setting = std::getenv("GGML_JUNO_RELEASE_SOURCE_PAGES");
++    const bool release_source_pages = release_source_page_setting && std::strcmp(release_source_page_setting, "0") != 0;
++    const bool track_source_pages = plan_source_pages || release_source_pages;
 +
      std::vector<no_init<uint8_t>> read_buf;
      std::vector<std::future<std::pair<ggml_tensor *, bool>>> validation_result;
-
-@@ -1551,8 +1558,17 @@ bool llama_model_loader::load_all_data(
+ 
+@@ -1551,8 +1561,17 @@ bool llama_model_loader::load_all_data(
                  auto & mmap_used = mmaps_used[weight->idx];
                  mmap_used.first  = std::min(mmap_used.first,  weight->offs);
                  mmap_used.second = std::max(mmap_used.second, weight->offs + n_size);
-+                if (plan_source_pages) {
++                if (track_source_pages) {
 +                    mmaps_direct_ranges[weight->idx].emplace_back(weight->offs, weight->offs + n_size);
 +                }
              } else {
@@ -495,19 +556,21 @@ index b31e92e2d..fd25ce83c 100644
 +                const bool repacked = std::strcmp(
 +                        ggml_backend_buft_name(ggml_backend_buffer_get_type(cur->buffer)),
 +                        "CPU_REPACK") == 0;
-+                if (plan_source_pages && repacked) {
++                if (track_source_pages && repacked) {
 +                    mmaps_repack_sources[weight->idx].emplace_back(weight->offs, weight->offs + n_size);
 +                }
              }
          } else {
              const auto & file = files.at(weight->idx);
-@@ -1661,7 +1677,22 @@ bool llama_model_loader::load_all_data(
+@@ -1661,7 +1680,26 @@ bool llama_model_loader::load_all_data(
      if (size_done >= size_data) {
          // unmap offloaded tensors and metadata
          if (use_mmap) {
-+            size_t releasable_source_bytes = 0;
++            size_t source_page_bytes = 0;
++            const bool release_source_pages_now = release_source_pages && !source_pages_released;
++            const bool process_source_pages = plan_source_pages || release_source_pages_now;
              for (uint32_t idx = 0; idx < mappings.size(); idx++) {
-+                if (plan_source_pages) {
++                if (process_source_pages) {
 +                    std::vector<juno::source_range> copied;
 +                    std::vector<juno::source_range> retained;
 +                    for (const auto & range : mmaps_repack_sources[idx]) {
@@ -518,35 +581,42 @@ index b31e92e2d..fd25ce83c 100644
 +                    }
 +                    for (const auto & range : juno::source_pages_to_release(
 +                             copied, retained, llama_mmap::page_size())) {
-+                        releasable_source_bytes += range.last - range.first;
++                        source_page_bytes += release_source_pages_now
++                            ? mappings[idx]->unmap_fragment(range.first, range.last)
++                            : range.last - range.first;
 +                    }
 +                }
                  const auto & mmap_used = mmaps_used.at(idx);
                  auto & mapping = mappings.at(idx);
                  mapping->unmap_fragment(0, mmap_used.first);
-@@ -1669,6 +1700,12 @@ bool llama_model_loader::load_all_data(
+@@ -1669,6 +1707,16 @@ bool llama_model_loader::load_all_data(
                      mapping->unmap_fragment(mmap_used.second, mapping->size());
                  }
              }
-+            if (plan_source_pages) {
++            if (release_source_pages_now) {
++                source_pages_released = true;
++            }
++            if (process_source_pages) {
 +                std::fprintf(
 +                    stderr,
-+                    "load_all_data: identified %.2f MiB of copied source pages eligible for release\n",
-+                    releasable_source_bytes / 1024.0 / 1024.0);
++                    "load_all_data: %s %.2f MiB of copied source pages\n",
++                    release_source_pages_now ? "released" : "identified",
++                    source_page_bytes / 1024.0 / 1024.0);
 +            }
          }
          if (progress_callback) {
              // Even though the model is done loading, we still honor
 diff --git a/src/llama-model-loader.h b/src/llama-model-loader.h
-index d6b31c231..8965f0bb5 100644
+index d6b31c231..84eadb466 100644
 --- a/src/llama-model-loader.h
 +++ b/src/llama-model-loader.h
-@@ -104,6 +104,8 @@ struct llama_model_loader {
+@@ -104,6 +104,9 @@ struct llama_model_loader {
      size_t size_done = 0;
      size_t size_data = 0;
      std::vector<std::pair<size_t, size_t>> mmaps_used;
 +    std::vector<std::vector<std::pair<size_t, size_t>>> mmaps_direct_ranges;
 +    std::vector<std::vector<std::pair<size_t, size_t>>> mmaps_repack_sources;
-
++    bool source_pages_released = false;
+ 
      // define a comparator for the buft -> ctx map to ensure that the order is well-defined:
      struct ggml_backend_buft_comparator {
