@@ -21,6 +21,14 @@
 
 __attribute__((arm_locally_streaming)) __arm_new("za", "zt0")
 void juno_q2_k_sme2(const struct juno_q2_k_sme2_args * args) {
+    struct juno_q2_k_sme2_layout layout;
+    if (args == NULL || args->rhs_packed == NULL || args->row_offset % 64 != 0 ||
+        args->rows % 64 != 0 || args->row_offset > args->packed_rows ||
+        args->rows > args->packed_rows - args->row_offset ||
+        juno_q2_k_sme2_layout_init(&layout, args->packed_rows, args->blocks) != 0) {
+        return;
+    }
+
     svbool_t pg8 = svptrue_b8();
     svbool_t pg16 = svwhilelt_b16_u64(0, 16);
     svbool_t pg32 = svptrue_b32();
@@ -28,10 +36,11 @@ void juno_q2_k_sme2(const struct juno_q2_k_sme2_args * args) {
     svldr_zt(0, args->lut);
 
     float * dst = args->dst;
-    const uint8_t * rhs_q2 = args->rhs_q2;
-    const uint8_t * rhs_metadata = args->rhs_metadata;
-    const float16_t * rhs_d = (const float16_t *) args->rhs_d;
-    const float16_t * rhs_dmin = (const float16_t *) args->rhs_dmin;
+    const size_t block_offset = args->row_offset * args->blocks;
+    const uint8_t * rhs_q2 = args->rhs_packed + layout.q2_offset + block_offset * 64;
+    const uint8_t * rhs_metadata = args->rhs_packed + layout.metadata_offset + block_offset * 16;
+    const float16_t * rhs_d = (const float16_t *) (args->rhs_packed + layout.d_offset) + block_offset;
+    const float16_t * rhs_dmin = (const float16_t *) (args->rhs_packed + layout.dmin_offset) + block_offset;
 
     for (size_t tile = 0; tile < args->rows; tile += 64) {
         const int8_t * lhs_values = args->lhs_values;

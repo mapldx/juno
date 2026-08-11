@@ -1,20 +1,47 @@
 #include "juno/q2_k_sme2.h"
 
+#include <stdint.h>
 #include <string.h>
 
-int juno_q2_k_sme2_pack(
-    uint8_t * q2,
-    uint8_t * metadata,
-    uint16_t * d,
-    uint16_t * dmin,
-    const uint8_t * source,
+__attribute__((target("nosve")))
+int juno_q2_k_sme2_layout_init(
+    struct juno_q2_k_sme2_layout * layout,
     size_t rows,
     size_t blocks) {
-    if (rows % 64 != 0) {
+    if (layout == NULL || rows == 0 || rows % 64 != 0 || blocks == 0 || rows > SIZE_MAX / blocks) {
         return -1;
     }
 
-    memset(q2, 0, rows * blocks * 64);
+    const size_t block_count = rows * blocks;
+    if (block_count > SIZE_MAX / 84) {
+        return -1;
+    }
+
+    layout->q2_offset = 0;
+    layout->metadata_offset = block_count * 64;
+    layout->d_offset = layout->metadata_offset + block_count * 16;
+    layout->dmin_offset = layout->d_offset + block_count * sizeof(uint16_t);
+    layout->size = layout->dmin_offset + block_count * sizeof(uint16_t);
+    return 0;
+}
+
+int juno_q2_k_sme2_pack(
+    uint8_t * packed,
+    size_t packed_size,
+    const uint8_t * source,
+    size_t rows,
+    size_t blocks) {
+    struct juno_q2_k_sme2_layout layout;
+    if (juno_q2_k_sme2_layout_init(&layout, rows, blocks) != 0 || packed == NULL ||
+        packed_size < layout.size || source == NULL) {
+        return -1;
+    }
+
+    uint8_t * q2 = packed + layout.q2_offset;
+    uint8_t * metadata = packed + layout.metadata_offset;
+    uint16_t * d = (uint16_t *) (packed + layout.d_offset);
+    uint16_t * dmin = (uint16_t *) (packed + layout.dmin_offset);
+    memset(q2, 0, layout.metadata_offset - layout.q2_offset);
 
     for (size_t tile = 0; tile < rows / 64; ++tile) {
         for (size_t block = 0; block < blocks; ++block) {
