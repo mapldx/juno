@@ -45,16 +45,20 @@ uint8_t scale(size_t row, size_t block, size_t group, size_t half, size_t varian
 }
 
 double run_case(size_t rows, size_t blocks, size_t variant) {
-    const size_t tiles = rows / tile_rows;
     std::array<uint64_t, 1024> codebook{};
     std::vector<int8_t> lhs(blocks * 256);
     std::vector<float> lhs_scales(blocks);
     std::vector<iq2_s_block> source(rows * blocks);
-    std::vector<uint8_t> magnitudes(tiles * blocks * groups * 2 * 256);
-    std::vector<uint8_t> scales(tiles * blocks * groups * 2 * tile_rows);
-    std::vector<uint8_t> signs(tiles * blocks * groups * 2 * 128);
-    std::vector<uint16_t> d(rows * blocks);
+    juno_iq2_s_sme2_layout layout{};
+    if (juno_iq2_s_sme2_layout_init(&layout, rows, blocks) != 0) {
+        return 1;
+    }
+    constexpr size_t guard_size = 64;
+    constexpr uint8_t guard_value = 0xa5;
+    std::vector<uint8_t> storage(layout.size + 2 * guard_size, guard_value);
+    uint8_t * packed = storage.data() + guard_size;
     std::vector<float> actual(rows);
+    std::vector<float> split_actual(rows);
     std::array<int8_t, 64> lut{};
 
     for (size_t index = 0; index < codebook.size(); ++index) {
@@ -100,16 +104,31 @@ double run_case(size_t rows, size_t blocks, size_t variant) {
     }
 
     if (juno_iq2_s_sme2_pack(
-            magnitudes.data(), scales.data(), signs.data(), d.data(),
+            packed, layout.size,
             reinterpret_cast<const uint8_t *>(source.data()), codebook.data(), rows, blocks) != 0) {
+        return 1;
+    }
+    if (!std::all_of(storage.begin(), storage.begin() + guard_size,
+            [](uint8_t value) { return value == guard_value; }) ||
+        !std::all_of(storage.end() - guard_size, storage.end(),
+            [](uint8_t value) { return value == guard_value; })) {
         return 1;
     }
 
     juno_iq2_s_sme2_args args{
-        actual.data(), lhs.data(), lhs_scales.data(), magnitudes.data(), scales.data(), signs.data(),
-        lut.data(), d.data(), rows, blocks,
+        actual.data(), lhs.data(), lhs_scales.data(), packed, lut.data(), rows, 0, rows, blocks,
     };
     juno_iq2_s_sme2(&args);
+    for (size_t row_offset = 0; row_offset < rows; row_offset += tile_rows) {
+        juno_iq2_s_sme2_args split_args{
+            split_actual.data() + row_offset, lhs.data(), lhs_scales.data(), packed, lut.data(),
+            rows, row_offset, tile_rows, blocks,
+        };
+        juno_iq2_s_sme2(&split_args);
+    }
+    if (actual != split_actual) {
+        return 1;
+    }
 
     double max_relative_error = 0.0;
     for (size_t row = 0; row < rows; ++row) {
@@ -151,14 +170,16 @@ int main() {
         max_relative_error = std::max(max_relative_error, run_case(64 * (variant + 1), variant + 1, variant));
     }
 
-    std::array<uint8_t, 82> source{};
-    std::array<uint8_t, 64> magnitudes{};
-    std::array<uint8_t, 16> scales{};
-    std::array<uint8_t, 32> signs{};
-    std::array<uint16_t, 1> d{};
+    std::array<uint8_t, 82 * 64> source{};
     std::array<uint64_t, 1024> codebook{};
+    juno_iq2_s_sme2_layout layout{};
+    if (juno_iq2_s_sme2_layout_init(&layout, 1, 1) == 0 ||
+        juno_iq2_s_sme2_layout_init(&layout, 64, 1) != 0) {
+        return 1;
+    }
+    std::vector<uint8_t> packed(layout.size);
     if (juno_iq2_s_sme2_pack(
-            magnitudes.data(), scales.data(), signs.data(), d.data(), source.data(), codebook.data(), 1, 1) == 0) {
+            packed.data(), packed.size() - 1, source.data(), codebook.data(), 64, 1) == 0) {
         return 1;
     }
 

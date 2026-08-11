@@ -36,6 +36,14 @@
 
 __attribute__((arm_locally_streaming)) __arm_new("za", "zt0")
 void juno_iq2_s_sme2(const struct juno_iq2_s_sme2_args * args) {
+    struct juno_iq2_s_sme2_layout layout;
+    if (args == NULL || args->rhs_packed == NULL || args->row_offset % 64 != 0 ||
+        args->rows % 64 != 0 || args->row_offset > args->packed_rows ||
+        args->rows > args->packed_rows - args->row_offset ||
+        juno_iq2_s_sme2_layout_init(&layout, args->packed_rows, args->blocks) != 0) {
+        return;
+    }
+
     svbool_t pg8 = svptrue_b8();
     svbool_t pg16 = svwhilelt_b16_u64(0, 16);
     svbool_t pg32 = svptrue_b32();
@@ -47,10 +55,15 @@ void juno_iq2_s_sme2(const struct juno_iq2_s_sme2_args * args) {
     svldr_zt(0, args->lut);
 
     float * dst = args->dst;
-    const uint8_t * rhs_magnitudes = args->rhs_magnitudes;
-    const uint8_t * rhs_scales = args->rhs_scales;
-    const uint8_t * rhs_signs = args->rhs_signs;
-    const float16_t * rhs_d = (const float16_t *) args->rhs_d;
+    const size_t first_tile = args->row_offset / 64;
+    const uint8_t * rhs_magnitudes = args->rhs_packed + layout.magnitudes_offset +
+        first_tile * args->blocks * 8 * 2 * 256;
+    const uint8_t * rhs_scales = args->rhs_packed + layout.scales_offset +
+        first_tile * args->blocks * 8 * 2 * 64;
+    const uint8_t * rhs_signs = args->rhs_packed + layout.signs_offset +
+        first_tile * args->blocks * 8 * 2 * 128;
+    const float16_t * rhs_d = (const float16_t *) (args->rhs_packed + layout.d_offset) +
+        first_tile * args->blocks * 64;
 
     for (size_t tile = 0; tile < args->rows; tile += 64) {
         const int8_t * lhs_values = args->lhs_values;

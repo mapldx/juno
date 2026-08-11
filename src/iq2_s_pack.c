@@ -1,22 +1,49 @@
 #include "juno/iq2_s_sme2.h"
 
+#include <stdint.h>
 #include <string.h>
 
+__attribute__((target("nosve")))
+int juno_iq2_s_sme2_layout_init(
+    struct juno_iq2_s_sme2_layout * layout,
+    size_t rows,
+    size_t blocks) {
+    if (layout == NULL || rows == 0 || rows % 64 != 0 || blocks == 0 || rows > SIZE_MAX / blocks) {
+        return -1;
+    }
+
+    const size_t block_count = rows * blocks;
+    if (block_count > SIZE_MAX / 114) {
+        return -1;
+    }
+
+    layout->magnitudes_offset = 0;
+    layout->scales_offset = block_count * 64;
+    layout->signs_offset = layout->scales_offset + block_count * 16;
+    layout->d_offset = layout->signs_offset + block_count * 32;
+    layout->size = layout->d_offset + block_count * sizeof(uint16_t);
+    return 0;
+}
+
 int juno_iq2_s_sme2_pack(
-    uint8_t * magnitudes,
-    uint8_t * scales,
-    uint8_t * signs,
-    uint16_t * d,
+    uint8_t * packed,
+    size_t packed_size,
     const uint8_t * source,
     const uint64_t * codebook,
     size_t rows,
     size_t blocks) {
-    if (rows % 64 != 0) {
+    struct juno_iq2_s_sme2_layout layout;
+    if (juno_iq2_s_sme2_layout_init(&layout, rows, blocks) != 0 || packed == NULL ||
+        packed_size < layout.size || source == NULL || codebook == NULL) {
         return -1;
     }
 
-    memset(magnitudes, 0, rows * blocks * 64);
-    memset(signs, 0, rows * blocks * 32);
+    uint8_t * magnitudes = packed + layout.magnitudes_offset;
+    uint8_t * scales = packed + layout.scales_offset;
+    uint8_t * signs = packed + layout.signs_offset;
+    uint16_t * d = (uint16_t *) (packed + layout.d_offset);
+    memset(magnitudes, 0, layout.scales_offset - layout.magnitudes_offset);
+    memset(signs, 0, layout.d_offset - layout.signs_offset);
 
     for (size_t tile = 0; tile < rows / 64; ++tile) {
         for (size_t block = 0; block < blocks; ++block) {
