@@ -15,7 +15,7 @@ final class EnergySampler: @unchecked Sendable {
     private var scriptError: Error?
 
     private init(directory: URL) {
-        self.outputURL = directory.appending(path: "powermetrics.txt")
+        self.outputURL = directory.appending(path: "powermetrics.plist")
         self.readyURL = directory.appending(path: "ready")
         self.stopURL = directory.appending(path: "stop")
     }
@@ -51,40 +51,34 @@ final class EnergySampler: @unchecked Sendable {
     }
 
     func measurement(from startedAt: Date, to finishedAt: Date, tokens: Int) throws -> EnergyMeasurement {
-        let text = try String(contentsOf: outputURL, encoding: .utf8)
-        let samples = text.components(separatedBy: "*** Sampled system activity").dropFirst()
+        let data = try Data(contentsOf: outputURL)
+        let samples = try timedSamples(from: data)
         var joules = 0.0
-        var powers: [Double] = []
+        var measuredSeconds = 0.0
 
         for sample in samples {
-            guard
-                let header = sample.split(separator: "\n", maxSplits: 1).first,
-                let timestamp = timestamp(in: String(header)),
-                startedAt...finishedAt ~= timestamp,
-                let elapsedMilliseconds = number(in: String(header), pattern: #"\(([0-9.]+)ms elapsed\)"#),
-                let cpu = number(in: sample, pattern: #"(?m)^CPU Power: ([0-9]+) mW"#),
-                let gpu = number(in: sample, pattern: #"(?m)^GPU Power: ([0-9]+) mW"#)
-            else {
+            let overlapStart = max(startedAt, sample.startedAt)
+            let overlapEnd = min(finishedAt, sample.finishedAt)
+            let overlap = overlapEnd.timeIntervalSince(overlapStart)
+            if overlap <= 0 {
                 continue
             }
-
-            let watts = (cpu + gpu) / 1000
-            powers.append(watts)
-            joules += watts * elapsedMilliseconds / 1000
+            measuredSeconds += overlap
+            joules += sample.watts * overlap
         }
 
-        guard !powers.isEmpty, tokens > 0 else {
+        guard measuredSeconds > 0, tokens > 0 else {
             throw EnergySamplerError.noSamples
         }
         return EnergyMeasurement(
-            meanWatts: powers.reduce(0, +) / Double(powers.count),
+            meanWatts: joules / measuredSeconds,
             joulesPerToken: joules / Double(tokens)
         )
     }
 
     private func launch() {
         let command = """
-        /usr/bin/powermetrics --samplers cpu_power,gpu_power -i 200 -o \(shellQuote(outputURL.path)) >/dev/null 2>&1 & sampler=$!; /usr/bin/touch \(shellQuote(readyURL.path)); while [ ! -e \(shellQuote(stopURL.path)) ]; do /bin/sleep 0.1; done; /bin/kill -INT \"$sampler\"; wait \"$sampler\"
+        /usr/bin/powermetrics --samplers cpu_power,gpu_power -i 200 -f plist -b 1 -o \(shellQuote(outputURL.path)) >/dev/null 2>&1 & sampler=$!; /usr/bin/touch \(shellQuote(readyURL.path)); while [ ! -e \(shellQuote(stopURL.path)) ]; do /bin/sleep 0.1; done; /bin/kill -INT \"$sampler\"; wait \"$sampler\"
         """
         let source = "do shell script \(appleScriptQuote(command)) with administrator privileges"
 
@@ -121,28 +115,57 @@ final class EnergySampler: @unchecked Sendable {
         return (finished, scriptError)
     }
 
-    private func timestamp(in header: String) -> Date? {
-        guard
-            let range = header.range(of: #"\(([^)]+ [+-][0-9]{4})\)"#, options: .regularExpression)
-        else {
-            return nil
+    private func timedSamples(from data: Data) throws -> [TimedPowerSample] {
+        let samples = try data.split(separator: 0).map { document -> PowerSample in
+            let value = try PropertyListSerialization.propertyList(
+                from: Data(document),
+                options: [],
+                format: nil
+            )
+            guard
+                let dictionary = value as? [String: Any],
+                let timestamp = dictionary["timestamp"] as? Date,
+                let elapsedNanoseconds = dictionary["elapsed_ns"] as? NSNumber,
+                let processor = dictionary["processor"] as? [String: Any],
+                let cpuPower = processor["cpu_power"] as? NSNumber,
+                let gpuPower = processor["gpu_power"] as? NSNumber
+            else {
+                throw EnergySamplerError.invalidSamples
+            }
+            return PowerSample(
+                timestamp: timestamp,
+                duration: elapsedNanoseconds.doubleValue / 1_000_000_000,
+                watts: (cpuPower.doubleValue + gpuPower.doubleValue) / 1000
+            )
         }
-        let value = String(header[range]).dropFirst().dropLast()
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "EEE MMM dd HH:mm:ss yyyy Z"
-        return formatter.date(from: String(value))
-    }
+        guard !samples.isEmpty else {
+            throw EnergySamplerError.noSamples
+        }
 
-    private func number(in text: String, pattern: String) -> Double? {
-        guard
-            let expression = try? NSRegularExpression(pattern: pattern),
-            let match = expression.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-            let range = Range(match.range(at: 1), in: text)
-        else {
-            return nil
+        var offsets = [Double](repeating: 0, count: samples.count)
+        for index in 1..<samples.count {
+            offsets[index] = offsets[index - 1] + samples[index].duration
         }
-        return Double(text[range])
+        var lowerBound = -Double.infinity
+        var upperBound = Double.infinity
+        for index in samples.indices {
+            let timestamp = samples[index].timestamp.timeIntervalSinceReferenceDate
+            lowerBound = max(lowerBound, timestamp - offsets[index])
+            upperBound = min(upperBound, timestamp + 1 - offsets[index])
+        }
+        guard lowerBound < upperBound else {
+            throw EnergySamplerError.invalidSamples
+        }
+
+        let firstSampleEnd = (lowerBound + upperBound) / 2
+        return samples.indices.map { index in
+            let finishedAt = Date(timeIntervalSinceReferenceDate: firstSampleEnd + offsets[index])
+            return TimedPowerSample(
+                startedAt: finishedAt.addingTimeInterval(-samples[index].duration),
+                finishedAt: finishedAt,
+                watts: samples[index].watts
+            )
+        }
     }
 
     private func shellQuote(_ value: String) -> String {
@@ -162,6 +185,7 @@ enum EnergySamplerError: LocalizedError {
     case authorizationTimedOut
     case stopTimedOut
     case noSamples
+    case invalidSamples
 
     var errorDescription: String? {
         switch self {
@@ -173,6 +197,20 @@ enum EnergySamplerError: LocalizedError {
             "Energy measurement did not stop cleanly."
         case .noSamples:
             "No power samples were captured during the benchmark."
+        case .invalidSamples:
+            "Power samples could not be aligned with the benchmark."
         }
     }
+}
+
+private struct PowerSample {
+    let timestamp: Date
+    let duration: TimeInterval
+    let watts: Double
+}
+
+private struct TimedPowerSample {
+    let startedAt: Date
+    let finishedAt: Date
+    let watts: Double
 }
