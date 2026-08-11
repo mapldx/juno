@@ -26,6 +26,22 @@ static constexpr uint32_t benchmark_seed = 42;
 static void discard_log(ggml_log_level, const char *, void *) {
 }
 
+static juno_tensor_status tensor_status(ggml_type type, const int64_t * dimensions) {
+    if (type != GGML_TYPE_Q2_K && type != GGML_TYPE_IQ2_S) {
+        return JUNO_TENSOR_UNSUPPORTED;
+    }
+    if (dimensions[0] % 256 != 0 || dimensions[1] % 64 != 0 || dimensions[2] != 1) {
+        return JUNO_TENSOR_FALLBACK;
+    }
+    return JUNO_TENSOR_ELIGIBLE;
+}
+
+static void copy_inspection_text(char * destination, size_t capacity, const char * source) {
+    const size_t length = std::min(capacity - 1, std::strlen(source));
+    std::memcpy(destination, source, length);
+    destination[length] = '\0';
+}
+
 struct juno_model * juno_model_load(const char * path, int accelerated) {
     if (!path) {
         return nullptr;
@@ -102,6 +118,70 @@ int juno_model_quantization(const char * path, char * buffer, size_t size, int *
     *accelerated = file_type == LLAMA_FTYPE_MOSTLY_Q2_K || file_type == LLAMA_FTYPE_MOSTLY_IQ2_S;
     gguf_free(context);
     return 0;
+}
+
+int juno_model_inspect(
+    const char * path,
+    struct juno_tensor_info * tensors,
+    size_t tensor_capacity,
+    struct juno_model_inspection * inspection) {
+    if (!path || !inspection || (!tensors && tensor_capacity != 0)) {
+        return -1;
+    }
+
+    gguf_context * context = gguf_init_from_file(path, {true, nullptr});
+    if (!context) {
+        return -1;
+    }
+
+    *inspection = {};
+    const int64_t tensor_count = gguf_get_n_tensors(context);
+    inspection->tensor_count = static_cast<size_t>(tensor_count);
+    bool overflow = false;
+
+    for (int64_t index = 0; index < tensor_count; ++index) {
+        const ggml_type type = gguf_get_tensor_type(context, index);
+        const int64_t * dimensions = gguf_get_tensor_ne(context, index);
+        const uint64_t bytes = gguf_get_tensor_size(context, index);
+        const juno_tensor_status status = tensor_status(type, dimensions);
+
+        if (UINT64_MAX - inspection->total_weight_bytes < bytes) {
+            overflow = true;
+            break;
+        }
+        inspection->total_weight_bytes += bytes;
+        uint64_t * status_bytes = nullptr;
+        size_t * status_count = nullptr;
+        if (status == JUNO_TENSOR_ELIGIBLE) {
+            status_bytes = &inspection->eligible_weight_bytes;
+            status_count = &inspection->eligible_tensor_count;
+        } else if (status == JUNO_TENSOR_FALLBACK) {
+            status_bytes = &inspection->fallback_weight_bytes;
+            status_count = &inspection->fallback_tensor_count;
+        } else {
+            status_bytes = &inspection->unsupported_weight_bytes;
+            status_count = &inspection->unsupported_tensor_count;
+        }
+        if (UINT64_MAX - *status_bytes < bytes) {
+            overflow = true;
+            break;
+        }
+        *status_bytes += bytes;
+        ++*status_count;
+
+        if (tensors && static_cast<size_t>(index) < tensor_capacity) {
+            juno_tensor_info & info = tensors[index];
+            info = {};
+            copy_inspection_text(info.name, sizeof(info.name), gguf_get_tensor_name(context, index));
+            copy_inspection_text(info.type, sizeof(info.type), ggml_type_name(type));
+            std::copy_n(dimensions, JUNO_TENSOR_MAX_DIMENSIONS, info.dimensions);
+            info.bytes = bytes;
+            info.status = status;
+        }
+    }
+
+    gguf_free(context);
+    return !overflow && (!tensors || tensor_capacity >= inspection->tensor_count) ? 0 : -1;
 }
 
 int juno_model_supports_thinking(const char * path) {
