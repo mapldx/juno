@@ -9,6 +9,7 @@ struct ContentView: View {
         case chat
         case inspect
         case benchmark
+        case serve
         case hardware
     }
 
@@ -28,6 +29,7 @@ struct ContentView: View {
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @EnvironmentObject private var serverController: ServerController
     @Namespace private var playgroundComposer
 
     @State private var destination = Destination.chat
@@ -89,6 +91,8 @@ struct ContentView: View {
                     inspect
                 case .benchmark:
                     benchmark
+                case .serve:
+                    serve
                 case .hardware:
                     hardware
                 }
@@ -153,6 +157,13 @@ struct ContentView: View {
                 detail: "Compare native and Juno",
                 symbol: "gauge.with.dots.needle.67percent",
                 destination: .benchmark
+            )
+
+            destinationRow(
+                title: "Serve",
+                detail: "OpenAI-compatible local API",
+                symbol: "network",
+                destination: .serve
             )
 
             destinationRow(
@@ -945,6 +956,194 @@ struct ContentView: View {
         .padding(40)
     }
 
+    private var serve: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("Serve Juno")
+                        .font(.title.weight(.semibold))
+
+                    Text("Connect local apps to this model through an OpenAI-compatible API.")
+                        .foregroundStyle(.secondary)
+                }
+
+                if !serverIsActive {
+                    modelPicker
+                }
+
+                serverStatusCard
+            }
+            .frame(maxWidth: 720, alignment: .leading)
+            .padding(40)
+            .frame(maxWidth: .infinity, alignment: .top)
+        }
+    }
+
+    private var serverStatusCard: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 12) {
+                serverStatusSymbol
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(serverStatusTitle)
+                        .font(.headline)
+
+                    Text(serverStatusDetail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+
+                Spacer()
+
+                serverAction
+            }
+
+            if let servedModelURL = serverController.servedModelURL {
+                Divider()
+
+                serverDetailRow(
+                    title: "Model",
+                    value: modelDisplayName(servedModelURL)
+                )
+            }
+
+            if serverController.state == .ready, let endpoint = serverController.endpoint {
+                serverDetailRow(title: "Endpoint", value: endpoint.absoluteString) {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(endpoint.absoluteString, forType: .string)
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Copy endpoint")
+                    .pointingHandCursor()
+                }
+
+            }
+        }
+        .padding(18)
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 14))
+        .animation(
+            reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 1),
+            value: serverController.state
+        )
+    }
+
+    @ViewBuilder
+    private var serverStatusSymbol: some View {
+        switch serverController.state {
+        case .starting, .stopping:
+            ProgressView()
+                .controlSize(.small)
+                .frame(width: 22, height: 22)
+        case .ready:
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+                .font(.title3)
+                .frame(width: 22, height: 22)
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
+                .font(.title3)
+                .frame(width: 22, height: 22)
+        case .stopped:
+            Image(systemName: "circle")
+                .foregroundStyle(.secondary)
+                .font(.title3)
+                .frame(width: 22, height: 22)
+        }
+    }
+
+    @ViewBuilder
+    private var serverAction: some View {
+        switch serverController.state {
+        case .stopped, .failed:
+            Button("Start Server") {
+                if let modelURL {
+                    serverController.start(modelURL: modelURL)
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(modelURL == nil)
+            .pointingHandCursor(enabled: modelURL != nil)
+        case .starting, .ready:
+            Button("Stop Server", action: serverController.stop)
+                .pointingHandCursor()
+        case .stopping:
+            Button("Stopping…") {}
+                .disabled(true)
+        }
+    }
+
+    private func serverDetailRow<Accessory: View>(
+        title: String,
+        value: String,
+        @ViewBuilder accessory: () -> Accessory
+    ) -> some View {
+        HStack(spacing: 12) {
+            Text(title)
+                .foregroundStyle(.secondary)
+                .frame(width: 70, alignment: .leading)
+
+            Text(value)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+
+            Spacer(minLength: 8)
+
+            accessory()
+        }
+        .font(.callout)
+    }
+
+    private func serverDetailRow(title: String, value: String) -> some View {
+        serverDetailRow(title: title, value: value) {
+            EmptyView()
+        }
+    }
+
+    private var serverIsActive: Bool {
+        switch serverController.state {
+        case .starting, .ready, .stopping:
+            true
+        case .stopped, .failed:
+            false
+        }
+    }
+
+    private var serverStatusTitle: String {
+        switch serverController.state {
+        case .stopped:
+            "Server stopped"
+        case .starting:
+            "Starting server"
+        case .ready:
+            "Server running"
+        case .stopping:
+            "Stopping server"
+        case .failed:
+            "Server could not start"
+        }
+    }
+
+    private var serverStatusDetail: String {
+        switch serverController.state {
+        case .stopped:
+            "Choose a model, then start its local endpoint."
+        case .starting:
+            "Loading the model and preparing Juno."
+        case .ready:
+            "Ready for local requests."
+        case .stopping:
+            "Releasing the model and closing the endpoint."
+        case .failed(let message):
+            message
+        }
+    }
+
     private func chooseModel() {
         guard !benchmarkState.isRunning, !isGeneratingResponse else {
             return
@@ -1337,6 +1536,7 @@ struct ContentView: View {
 
 #Preview {
     ContentView()
+        .environmentObject(ServerController(executableURL: nil))
 }
 
 private extension View {

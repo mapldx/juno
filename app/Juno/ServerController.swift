@@ -13,13 +13,12 @@ final class ServerController: NSObject, ObservableObject {
 
     @Published private(set) var state = State.stopped
     @Published private(set) var endpoint: URL?
-    @Published private(set) var apiKey: String?
+    @Published private(set) var servedModelURL: URL?
 
     private let executableURL: URL?
     private var process: Process?
     private var outputPipe: Pipe?
     private var output = ""
-    private var modelURL: URL?
     private var hasModelAccess = false
 
     init(executableURL: URL? = Bundle.main.url(forAuxiliaryExecutable: "llama-server")) {
@@ -47,7 +46,6 @@ final class ServerController: NSObject, ObservableObject {
             return
         }
 
-        let apiKey = UUID().uuidString.lowercased()
         let endpoint = URL(string: "http://127.0.0.1:\(port)/v1")!
         let process = Process()
         let outputPipe = Pipe()
@@ -60,7 +58,8 @@ final class ServerController: NSObject, ObservableObject {
             "--host", "127.0.0.1",
             "--port", String(port),
             "-np", "1",
-            "--api-key", apiKey,
+            "--cors-origins", "localhost",
+            "--no-cors-credentials",
         ]
         process.standardOutput = outputPipe
         process.standardError = outputPipe
@@ -76,10 +75,9 @@ final class ServerController: NSObject, ObservableObject {
         self.process = process
         self.outputPipe = outputPipe
         self.output = ""
-        self.modelURL = modelURL
+        self.servedModelURL = modelURL
         self.hasModelAccess = modelURL.startAccessingSecurityScopedResource()
         self.endpoint = endpoint
-        self.apiKey = apiKey
         self.state = .starting
 
         outputPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
@@ -151,12 +149,11 @@ final class ServerController: NSObject, ObservableObject {
         process = nil
         outputPipe = nil
         endpoint = nil
-        apiKey = nil
 
         if hasModelAccess {
-            modelURL?.stopAccessingSecurityScopedResource()
+            servedModelURL?.stopAccessingSecurityScopedResource()
         }
-        modelURL = nil
+        servedModelURL = nil
         hasModelAccess = false
     }
 
