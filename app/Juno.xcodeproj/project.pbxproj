@@ -10,6 +10,7 @@
 		A10000000000000000000002 /* libjuno-runtime.dylib in Frameworks */ = {isa = PBXBuildFile; fileRef = A10000000000000000000001 /* libjuno-runtime.dylib */; };
 		A10000000000000000000003 /* libjuno-runtime.dylib in Embed Libraries */ = {isa = PBXBuildFile; fileRef = A10000000000000000000001 /* libjuno-runtime.dylib */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		A20000000000000000000001 /* MarkdownUI in Frameworks */ = {isa = PBXBuildFile; productRef = A20000000000000000000003 /* MarkdownUI */; };
+		A30000000000000000000002 /* llama-server in Embed Executables */ = {isa = PBXBuildFile; fileRef = A30000000000000000000001 /* llama-server */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -24,11 +25,23 @@
 			name = "Embed Libraries";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A30000000000000000000003 /* Embed Executables */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 6;
+			files = (
+				A30000000000000000000002 /* llama-server in Embed Executables */,
+			);
+			name = "Embed Executables";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		3BEB2F0530280BE400B5D82B /* Juno.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Juno.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000001 /* libjuno-runtime.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; name = "libjuno-runtime.dylib"; path = "../build-juno-runtime/libjuno-runtime.dylib"; sourceTree = SOURCE_ROOT; };
+		A30000000000000000000001 /* llama-server */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.executable"; name = "llama-server"; path = "../build-juno-runtime/bin/llama-server"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -57,6 +70,7 @@
 			children = (
 				3BEB2F0730280BE400B5D82B /* Juno */,
 				A10000000000000000000001 /* libjuno-runtime.dylib */,
+				A30000000000000000000001 /* llama-server */,
 				3BEB2F0630280BE400B5D82B /* Products */,
 			);
 			sourceTree = "<group>";
@@ -79,6 +93,7 @@
 				3BEB2F0130280BE400B5D82B /* Sources */,
 				3BEB2F0230280BE400B5D82B /* Frameworks */,
 				A10000000000000000000004 /* Embed Libraries */,
+				A30000000000000000000003 /* Embed Executables */,
 				3BEB2F0330280BE400B5D82B /* Resources */,
 			);
 			buildRules = (
