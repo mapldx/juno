@@ -3,9 +3,10 @@ import Foundation
 struct JunoDispatchReceipt: Sendable {
     let q2K: UInt64
     let iq2S: UInt64
+    let iq3XXS: UInt64
 
     var total: UInt64 {
-        q2K + iq2S
+        q2K + iq2S + iq3XXS
     }
 
     var verifiedFormats: [String] {
@@ -16,11 +17,15 @@ struct JunoDispatchReceipt: Sendable {
         if iq2S > 0 {
             formats.append("IQ2_S")
         }
+        if iq3XXS > 0 {
+            formats.append("IQ3_XXS")
+        }
         return formats
     }
 
     init(_ result: juno_benchmark_result) {
         q2K = result.q2_k_dispatch_count
         iq2S = result.iq2_s_dispatch_count
+        iq3XXS = result.iq3_xxs_dispatch_count
     }
 }

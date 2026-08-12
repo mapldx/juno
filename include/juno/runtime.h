@@ -67,6 +67,7 @@ struct juno_benchmark_result {
     uint64_t dispatch_count;
     uint64_t q2_k_dispatch_count;
     uint64_t iq2_s_dispatch_count;
+    uint64_t iq3_xxs_dispatch_count;
     size_t output_bytes;
 };
 

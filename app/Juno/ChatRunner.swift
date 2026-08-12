@@ -157,6 +157,7 @@ enum ChatRunner {
             dispatch_count: 0,
             q2_k_dispatch_count: 0,
             iq2_s_dispatch_count: 0,
+            iq3_xxs_dispatch_count: 0,
             output_bytes: 0
         )
         let stream = ChatStream(cancellation: cancellation, update: onUpdate)

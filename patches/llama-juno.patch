@@ -1,38 +1,41 @@
 diff --git a/ggml/src/ggml-cpu/CMakeLists.txt b/ggml/src/ggml-cpu/CMakeLists.txt
-index 836bae4d0..417199b01 100644
+index 836bae4d0..26e14f595 100644
 --- a/ggml/src/ggml-cpu/CMakeLists.txt
 +++ b/ggml/src/ggml-cpu/CMakeLists.txt
-@@ -690,6 +690,9 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
+@@ -690,6 +690,10 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
              list(APPEND GGML_CPU_SOURCES ${GGML_KLEIDIAI_SME_SOURCES})
  
              list(APPEND GGML_KLEIDIAI_SME2_SOURCES
 +                ${CMAKE_CURRENT_SOURCE_DIR}/../../../../src/sme2.c
 +                ${CMAKE_CURRENT_SOURCE_DIR}/../../../../src/q2_k_sme2.c
 +                ${CMAKE_CURRENT_SOURCE_DIR}/../../../../src/iq2_s_sme2.c
++                ${CMAKE_CURRENT_SOURCE_DIR}/../../../../src/iq3_xxs_sme2.c
                  ${KLEIDIAI_SRC}/kai/ukernels/matmul/matmul_clamp_f32_qsi8d32p_qsi4c32p/kai_matmul_clamp_f32_qsi8d32p1x4_qsi4c32p4vlx4_1x4vl_sme2_sdot.c
                  ${KLEIDIAI_SRC}/kai/ukernels/matmul/matmul_clamp_f32_qai8dxp_qsi8cxp/kai_matmul_clamp_f32_qai8dxp1vlx4_qsi8cxp4vlx4_1vlx4vl_sme2_mopa.c
                  ${KLEIDIAI_SRC}/kai/ukernels/matmul/matmul_clamp_f32_qai8dxp_qsi8cxp/kai_matmul_clamp_f32_qai8dxp1vlx4_qsi8cxp4vlx4_1vlx4vl_sme2_mopa_asm.S
-@@ -711,6 +714,11 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
+@@ -711,6 +715,13 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
                  ${KLEIDIAI_SRC}/kai/kai_common_sme_asm.S)
              set_source_files_properties(${GGML_KLEIDIAI_SME2_SOURCES}
                  PROPERTIES COMPILE_OPTIONS "-fno-tree-vectorize;${ARCH_FLAGS_TEMP}+sve+sve2+sme2+fp16")
 +            list(APPEND GGML_CPU_SOURCES
 +                ${CMAKE_CURRENT_SOURCE_DIR}/../../../../src/q2_k_pack.c
-+                ${CMAKE_CURRENT_SOURCE_DIR}/../../../../src/iq2_s_pack.c)
++                ${CMAKE_CURRENT_SOURCE_DIR}/../../../../src/iq2_s_pack.c
++                ${CMAKE_CURRENT_SOURCE_DIR}/../../../../src/iq3_xxs_pack.c)
 +            target_include_directories(${GGML_CPU_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../include)
-+            target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_JUNO_Q2_SME2 GGML_JUNO_IQ2_S_SME2)
++            target_compile_definitions(${GGML_CPU_NAME} PRIVATE
++                GGML_JUNO_Q2_SME2 GGML_JUNO_IQ2_S_SME2 GGML_JUNO_IQ3_XXS_SME2)
              list(APPEND GGML_CPU_SOURCES ${GGML_KLEIDIAI_SME2_SOURCES})
              set(PRIVATE_ARCH_FLAGS "-fno-tree-vectorize;${PRIVATE_ARCH_FLAGS}")
          endif()
 diff --git a/ggml/src/ggml-cpu/repack.cpp b/ggml/src/ggml-cpu/repack.cpp
-index 9689ca3ce..1f5a0f054 100644
+index 9689ca3ce..e48241506 100644
 --- a/ggml/src/ggml-cpu/repack.cpp
 +++ b/ggml/src/ggml-cpu/repack.cpp
-@@ -18,6 +18,22 @@
+@@ -18,6 +18,26 @@
  
  #include "repack.h"
  
-+#if defined(GGML_JUNO_Q2_SME2) || defined(GGML_JUNO_IQ2_S_SME2)
++#if defined(GGML_JUNO_Q2_SME2) || defined(GGML_JUNO_IQ2_S_SME2) || defined(GGML_JUNO_IQ3_XXS_SME2)
 +#include "juno/sme2.h"
 +
 +#include <array>
@@ -48,10 +51,14 @@ index 9689ca3ce..1f5a0f054 100644
 +#include "juno/iq2_s_sme2.h"
 +#endif
 +
++#if defined(GGML_JUNO_IQ3_XXS_SME2)
++#include "juno/iq3_xxs_sme2.h"
++#endif
++
  #if defined(__GNUC__)
  #pragma GCC diagnostic ignored "-Woverlength-strings"
  #endif
-@@ -4152,9 +4168,257 @@ template <> void gemm<block_q2_K, 1, 16, GGML_TYPE_Q8_K>(int n, float * s, size_
+@@ -4152,9 +4172,382 @@ template <> void gemm<block_q2_K, 1, 16, GGML_TYPE_Q8_K>(int n, float * s, size_
  
  class tensor_traits_base : public ggml::cpu::tensor_traits {
    public:
@@ -306,10 +313,135 @@ index 9689ca3ce..1f5a0f054 100644
 +};
 +#endif
 +
++#if defined(GGML_JUNO_IQ3_XXS_SME2)
++class iq3_xxs_sme2_tensor_traits final : public tensor_traits_base {
++    static constexpr size_t tile_rows = 64;
++
++    static size_t blocks(const ggml_tensor * tensor) {
++        return tensor->ne[0] / QK_K;
++    }
++
++    static size_t tiles(const ggml_tensor * tensor) {
++        return tensor->ne[1] / tile_rows;
++    }
++
++    static size_t work_stride(const ggml_tensor * op) {
++        const size_t block_count = blocks(op->src[0]);
++        return GGML_PAD(
++            block_count * sizeof(block_q8_K) + block_count * QK_K + block_count * sizeof(float),
++            64);
++    }
++
++    size_t repack_size(const ggml_tensor * tensor) const override {
++        juno_iq3_xxs_sme2_layout layout{};
++        return juno_iq3_xxs_sme2_layout_init(&layout, tensor->ne[1], blocks(tensor)) == 0 ? layout.size : 0;
++    }
++
++    bool work_size(int, const ggml_tensor * op, size_t & size) override {
++        if (op->op != GGML_OP_MUL_MAT || op->src[1]->type != GGML_TYPE_F32) {
++            return false;
++        }
++        size = work_stride(op) * ggml_nrows(op->src[1]);
++        return true;
++    }
++
++    bool compute_forward(ggml_compute_params * params, ggml_tensor * op) override {
++        if (op->op != GGML_OP_MUL_MAT || op->src[1]->type != GGML_TYPE_F32) {
++            return false;
++        }
++
++        const ggml_tensor * weights = op->src[0];
++        const ggml_tensor * input = op->src[1];
++        const size_t block_count = blocks(weights);
++        const size_t input_rows = ggml_nrows(input);
++        const size_t stride = work_stride(op);
++        const ggml_from_float_t quantize = ggml_get_type_traits_cpu(GGML_TYPE_Q8_K)->from_float;
++
++        for (size_t input_row = params->ith; input_row < input_rows; input_row += params->nth) {
++            uint8_t * work = static_cast<uint8_t *>(params->wdata) + input_row * stride;
++            auto * q8 = reinterpret_cast<block_q8_K *>(work);
++            int8_t * values = reinterpret_cast<int8_t *>(q8 + block_count);
++            float * scales = reinterpret_cast<float *>(values + block_count * QK_K);
++            const float * source = reinterpret_cast<const float *>(
++                static_cast<const uint8_t *>(input->data) + input_row * input->nb[1]);
++
++            quantize(source, q8, weights->ne[0]);
++            for (size_t block = 0; block < block_count; ++block) {
++                std::memcpy(values + block * QK_K, q8[block].qs, QK_K);
++                scales[block] = q8[block].d;
++            }
++        }
++        ggml_barrier(params->threadpool);
++
++        const size_t first_tile = tiles(weights) * params->ith / params->nth;
++        const size_t last_tile = tiles(weights) * (params->ith + 1) / params->nth;
++        if (first_tile < last_tile) {
++            const uint8_t * packed = static_cast<const uint8_t *>(weights->data);
++            alignas(64) static const std::array<int8_t, 64> lut = [] {
++                std::array<int8_t, 64> values{};
++                values[0] = 4;
++                values[4] = 12;
++                values[8] = 20;
++                values[12] = 28;
++                values[16] = 36;
++                values[20] = 44;
++                values[24] = 52;
++                values[28] = 62;
++                return values;
++            }();
++
++            for (size_t input_row = 0; input_row < input_rows; ++input_row) {
++                uint8_t * work = static_cast<uint8_t *>(params->wdata) + input_row * stride;
++                auto * q8 = reinterpret_cast<block_q8_K *>(work);
++                const int8_t * values = reinterpret_cast<int8_t *>(q8 + block_count);
++                const float * input_scales = reinterpret_cast<const float *>(values + block_count * QK_K);
++                juno_iq3_xxs_sme2_args args{
++                    reinterpret_cast<float *>(static_cast<uint8_t *>(op->data) + input_row * op->nb[1]) +
++                        first_tile * tile_rows,
++                    values,
++                    input_scales,
++                    packed,
++                    lut.data(),
++                    static_cast<size_t>(weights->ne[1]),
++                    first_tile * tile_rows,
++                    (last_tile - first_tile) * tile_rows,
++                    block_count,
++                };
++                std::memset(args.dst, 0, args.rows * sizeof(float));
++                juno_iq3_xxs_sme2(&args);
++                juno_sme2_record_dispatch(JUNO_SME2_KERNEL_IQ3_XXS);
++            }
++
++            static std::atomic<bool> receipt{false};
++            if (std::getenv("GGML_JUNO_RECEIPT") && !receipt.exchange(true)) {
++                std::fprintf(stderr, "compute: executed Juno IQ3_XXS SME2 kernel\n");
++            }
++        }
++        ggml_barrier(params->threadpool);
++        return true;
++    }
++
++    int repack(ggml_tensor * tensor, const void * data, size_t data_size) override {
++        if (data_size != ggml_nbytes(tensor) || tensor->ne[0] % QK_K || tensor->ne[1] % tile_rows) {
++            return -1;
++        }
++
++        return juno_iq3_xxs_sme2_pack(
++            static_cast<uint8_t *>(tensor->data),
++            repack_size(tensor),
++            static_cast<const uint8_t *>(data),
++            iq3xxs_grid,
++            ksigns_iq2xs,
++            tensor->ne[1],
++            blocks(tensor));
++    }
++};
++#endif
++
  template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PARAM_TYPE> class tensor_traits : public tensor_traits_base {
  
      bool work_size(int /* n_threads */, const struct ggml_tensor * op, size_t & size) override {
-@@ -4526,6 +4790,26 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
+@@ -4526,6 +4919,36 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
  }  // namespace ggml::cpu::repack
  
  static const ggml::cpu::tensor_traits * ggml_repack_get_optimal_repack_type(const struct ggml_tensor * cur) {
@@ -333,10 +465,20 @@ index 9689ca3ce..1f5a0f054 100644
 +    }
 +#endif
 +
++#if defined(GGML_JUNO_IQ3_XXS_SME2)
++    static ggml::cpu::repack::iq3_xxs_sme2_tensor_traits iq3_xxs_sme2;
++    const char * iq3_xxs_setting = std::getenv("GGML_JUNO_IQ3_XXS");
++    if (cur->type == GGML_TYPE_IQ3_XXS && cur->ne[0] % QK_K == 0 && cur->ne[1] % 64 == 0 &&
++        cur->ne[2] == 1 && juno_sme2_available() && juno_sme_vector_length() == 64 &&
++        (!iq3_xxs_setting || std::strcmp(iq3_xxs_setting, "0") != 0)) {
++        return &iq3_xxs_sme2;
++    }
++#endif
++
      // instance for Q4
      static const ggml::cpu::repack::tensor_traits<block_q4_0, 4, 4, GGML_TYPE_Q8_0> q4_0_4x4_q8_0;
      static const ggml::cpu::repack::tensor_traits<block_q4_0, 8, 4, GGML_TYPE_Q8_0> q4_0_4x8_q8_0;
-@@ -4769,6 +5053,14 @@ static size_t ggml_backend_cpu_repack_buffer_type_get_alignment(ggml_backend_buf
+@@ -4769,6 +5192,14 @@ static size_t ggml_backend_cpu_repack_buffer_type_get_alignment(ggml_backend_buf
      GGML_UNUSED(buft);
  }
  
@@ -351,7 +493,7 @@ index 9689ca3ce..1f5a0f054 100644
  namespace ggml::cpu::repack {
  class extra_buffer_type : ggml::cpu::extra_buffer_type {
      bool supports_op(ggml_backend_dev_t, const struct ggml_tensor * op) override {
-@@ -4825,7 +5117,7 @@ ggml_backend_buffer_type_t ggml_backend_cpu_repack_buffer_type(void) {
+@@ -4825,7 +5256,7 @@ ggml_backend_buffer_type_t ggml_backend_cpu_repack_buffer_type(void) {
                             /* .alloc_buffer     = */ ggml_backend_cpu_repack_buffer_type_alloc_buffer,
                             /* .get_alignment    = */ ggml_backend_cpu_repack_buffer_type_get_alignment,
                             /* .get_max_size     = */ nullptr,  // defaults to SIZE_MAX
