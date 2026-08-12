@@ -16,4 +16,4 @@ cmake -S . -B build-juno-llama -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SHARED_LIBS=OFF \
   -DGGML_METAL=OFF -DGGML_ACCELERATE=OFF -DGGML_BLAS=OFF \
   -DGGML_CPU_KLEIDIAI=ON
-cmake --build build-juno-llama -j 10 --target juno-runtime llama-bench
+cmake --build build-juno-llama -j 10 --target juno-runtime llama-bench llama-server
