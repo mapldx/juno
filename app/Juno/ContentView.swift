@@ -7,6 +7,7 @@ import SwiftUI
 struct ContentView: View {
     private enum Destination {
         case chat
+        case inspect
         case benchmark
         case hardware
     }
@@ -84,6 +85,8 @@ struct ContentView: View {
                 switch destination {
                 case .chat:
                     chat
+                case .inspect:
+                    inspect
                 case .benchmark:
                     benchmark
                 case .hardware:
@@ -136,6 +139,13 @@ struct ContentView: View {
                 detail: "Try one local prompt",
                 symbol: "bubble.left.and.bubble.right",
                 destination: .chat
+            )
+
+            destinationRow(
+                title: "Inspect",
+                detail: "Tensor support and coverage",
+                symbol: "square.stack.3d.up",
+                destination: .inspect
             )
 
             destinationRow(
@@ -688,6 +698,204 @@ struct ContentView: View {
         }
     }
 
+    private var inspect: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("Inspect model")
+                        .font(.title.weight(.semibold))
+
+                    Text("See how Juno would route the tensors in a GGUF before running it.")
+                        .foregroundStyle(.secondary)
+                }
+
+                modelPicker
+
+                if let metadata = selectedModelMetadata {
+                    inspectionSummary(metadata)
+                    formatBreakdown(metadata)
+                    tensorDirectory(metadata)
+                } else if modelURL != nil {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Inspecting model…")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(maxWidth: 760, alignment: .leading)
+            .padding(40)
+            .frame(maxWidth: .infinity, alignment: .top)
+        }
+    }
+
+    private func inspectionSummary(_ metadata: ModelMetadata) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(
+                    metadata.hasJunoEligibleTensors
+                        ? "Juno acceleration available"
+                        : "Native CPU only",
+                    systemImage: metadata.hasJunoEligibleTensors
+                        ? "checkmark.circle.fill"
+                        : "circle.slash"
+                )
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(metadata.hasJunoEligibleTensors ? Color.green : Color.secondary)
+
+                Text("\(metadata.eligibleWeightPercentage)% of stored model-weight bytes are eligible for Juno.")
+                    .font(.headline)
+
+                Text("Eligible means Juno has an accelerated calculation for the tensor’s format and shape. Other tensors stay on the native CPU path. This predicts routing; it is not a speed estimate or proof of SME2 dispatch.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            ProgressView(
+                value: Double(metadata.eligibleWeightBytes),
+                total: Double(max(metadata.totalWeightBytes, 1))
+            )
+            .tint(metadata.hasJunoEligibleTensors ? .green : .secondary)
+            .accessibilityLabel("Juno eligible model weights")
+            .accessibilityValue("\(metadata.eligibleWeightPercentage) percent")
+
+            Grid(alignment: .leading, horizontalSpacing: 30, verticalSpacing: 12) {
+                GridRow {
+                    inspectionMetric(
+                        title: "Juno eligible",
+                        tensors: metadata.eligibleTensorCount,
+                        bytes: metadata.eligibleWeightBytes
+                    )
+                    inspectionMetric(
+                        title: "Shape fallback",
+                        tensors: metadata.fallbackTensorCount,
+                        bytes: metadata.fallbackWeightBytes
+                    )
+                    inspectionMetric(
+                        title: "Native only",
+                        tensors: metadata.unsupportedTensorCount,
+                        bytes: metadata.unsupportedWeightBytes
+                    )
+                }
+            }
+        }
+        .padding(20)
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func inspectionMetric(title: String, tensors: Int, bytes: UInt64) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(modelByteCount(bytes))
+                .font(.title3.weight(.semibold))
+                .monospacedDigit()
+            Text("\(tensors) tensor\(tensors == 1 ? "" : "s")")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func formatBreakdown(_ metadata: ModelMetadata) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Weight formats")
+                .font(.headline)
+
+            Grid(alignment: .leading, horizontalSpacing: 26, verticalSpacing: 10) {
+                GridRow {
+                    Text("Format")
+                    Text("Juno")
+                    Text("Fallback")
+                    Text("Native")
+                    Text("Stored")
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+                Divider().gridCellColumns(5)
+
+                ForEach(metadata.formatSummaries) { summary in
+                    GridRow {
+                        Text(summary.type)
+                            .fontWeight(.medium)
+                        Text(summary.eligibleTensorCount.formatted())
+                        Text(summary.fallbackTensorCount.formatted())
+                        Text(summary.unsupportedTensorCount.formatted())
+                        Text(modelByteCount(summary.bytes))
+                    }
+                    .monospacedDigit()
+                }
+            }
+            .textSelection(.enabled)
+        }
+    }
+
+    private func tensorDirectory(_ metadata: ModelMetadata) -> some View {
+        DisclosureGroup {
+            LazyVStack(spacing: 0) {
+                ForEach(Array(metadata.tensors.enumerated()), id: \.offset) { _, tensor in
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(tensor.name)
+                                .fontWeight(.medium)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+
+                            Text(tensor.dimensions.map(String.init).joined(separator: " × "))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+
+                        Spacer(minLength: 16)
+
+                        Text(tensor.type)
+                            .frame(width: 70, alignment: .trailing)
+                        Text(modelByteCount(tensor.bytes))
+                            .frame(width: 70, alignment: .trailing)
+                        tensorStatusLabel(tensor.status)
+                            .frame(width: 82, alignment: .trailing)
+                    }
+                    .font(.caption)
+                    .padding(.vertical, 9)
+
+                    Divider()
+                }
+            }
+            .textSelection(.enabled)
+            .padding(.top, 8)
+        } label: {
+            Text("Tensor directory")
+                .font(.headline)
+        }
+    }
+
+    private func tensorStatusLabel(_ status: ModelTensorStatus) -> some View {
+        let label: String
+        let symbol: String
+        let color: Color
+        switch status {
+        case .eligible:
+            label = "Juno"
+            symbol = "checkmark.circle.fill"
+            color = .green
+        case .fallback:
+            label = "Fallback"
+            symbol = "arrow.triangle.branch"
+            color = .orange
+        case .unsupported:
+            label = "Native"
+            symbol = "circle"
+            color = .secondary
+        }
+        return Label(label, systemImage: symbol)
+            .foregroundStyle(color)
+    }
+
     private var hardware: some View {
         VStack(alignment: .leading, spacing: 28) {
             Image(systemName: available ? "checkmark.circle.fill" : "cpu")
@@ -982,6 +1190,13 @@ struct ContentView: View {
         return modelMetadata[modelURL.standardizedFileURL]?.supportsThinking == true
     }
 
+    private var selectedModelMetadata: ModelMetadata? {
+        guard let modelURL else {
+            return nil
+        }
+        return modelMetadata[modelURL.standardizedFileURL]
+    }
+
     private var selectedModelJunoSupport: Bool? {
         guard let modelURL else {
             return nil
@@ -1072,6 +1287,10 @@ struct ContentView: View {
         url.standardizedFileURL == DemoModel.localURL.standardizedFileURL
             ? DemoModel.name
             : url.deletingPathExtension().lastPathComponent
+    }
+
+    private func modelByteCount(_ bytes: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 
     private func loadModelMetadata(for candidates: [URL]? = nil) async {
