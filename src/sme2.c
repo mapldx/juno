@@ -12,18 +12,26 @@
 #endif
 #endif
 
-static _Atomic uint64_t dispatch_count;
+static _Atomic uint64_t dispatch_counts[JUNO_SME2_KERNEL_COUNT];
 
-void juno_sme2_reset_dispatch_count(void) {
-    atomic_store_explicit(&dispatch_count, 0, memory_order_relaxed);
+void juno_sme2_reset_dispatch_receipt(void) {
+    for (size_t index = 0; index < JUNO_SME2_KERNEL_COUNT; ++index) {
+        atomic_store_explicit(&dispatch_counts[index], 0, memory_order_relaxed);
+    }
 }
 
-void juno_sme2_record_dispatch(void) {
-    atomic_fetch_add_explicit(&dispatch_count, 1, memory_order_relaxed);
+void juno_sme2_record_dispatch(enum juno_sme2_kernel kernel) {
+    if (kernel < 0 || kernel >= JUNO_SME2_KERNEL_COUNT) {
+        return;
+    }
+    atomic_fetch_add_explicit(&dispatch_counts[kernel], 1, memory_order_relaxed);
 }
 
-uint64_t juno_sme2_dispatch_count(void) {
-    return atomic_load_explicit(&dispatch_count, memory_order_relaxed);
+struct juno_sme2_dispatch_receipt juno_sme2_get_dispatch_receipt(void) {
+    return (struct juno_sme2_dispatch_receipt) {
+        atomic_load_explicit(&dispatch_counts[JUNO_SME2_KERNEL_Q2_K], memory_order_relaxed),
+        atomic_load_explicit(&dispatch_counts[JUNO_SME2_KERNEL_IQ2_S], memory_order_relaxed),
+    };
 }
 
 int juno_sme2_available(void) {

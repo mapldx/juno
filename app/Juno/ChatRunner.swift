@@ -29,8 +29,12 @@ struct ChatResponse: Sendable {
     let generatedTokens: Int32
     let elapsedSeconds: Double
     let tokensPerSecond: Double
-    let dispatchCount: UInt64
+    let dispatchReceipt: JunoDispatchReceipt
     let engine: ChatEngine
+
+    var dispatchCount: UInt64 {
+        dispatchReceipt.total
+    }
 }
 
 struct ChatResponseParts: Sendable {
@@ -151,6 +155,8 @@ enum ChatRunner {
             elapsed_seconds: 0,
             tokens_per_second: 0,
             dispatch_count: 0,
+            q2_k_dispatch_count: 0,
+            iq2_s_dispatch_count: 0,
             output_bytes: 0
         )
         let stream = ChatStream(cancellation: cancellation, update: onUpdate)
@@ -177,7 +183,7 @@ enum ChatRunner {
             generatedTokens: result.generated_tokens,
             elapsedSeconds: result.elapsed_seconds,
             tokensPerSecond: result.tokens_per_second,
-            dispatchCount: result.dispatch_count,
+            dispatchReceipt: JunoDispatchReceipt(result),
             engine: engine
         )
     }

@@ -20,7 +20,15 @@ struct BenchmarkRun: Sendable {
         guard !samples.isEmpty else {
             return 0
         }
-        return samples.reduce(0) { $0 + $1.dispatchCount } / UInt64(samples.count)
+        return q2KDispatchCount + iq2SDispatchCount
+    }
+
+    var q2KDispatchCount: UInt64 {
+        average(samples.map { $0.dispatchReceipt.q2K })
+    }
+
+    var iq2SDispatchCount: UInt64 {
+        average(samples.map { $0.dispatchReceipt.iq2S })
     }
 
     var energy: EnergyMeasurement? {
@@ -47,10 +55,14 @@ struct BenchmarkSample: Sendable {
     let generatedTokens: Int32
     let tokensPerSecond: Double
     let elapsedSeconds: Double
-    let dispatchCount: UInt64
+    let dispatchReceipt: JunoDispatchReceipt
     let startedAt: Date
     let finishedAt: Date
     var energy: EnergyMeasurement?
+
+    var dispatchCount: UInt64 {
+        dispatchReceipt.total
+    }
 }
 
 struct BenchmarkProgress: Sendable {
@@ -140,6 +152,10 @@ struct BenchmarkComparison: Sendable {
 
 private func average(_ values: [Double]) -> Double {
     values.isEmpty ? 0 : values.reduce(0, +) / Double(values.count)
+}
+
+private func average(_ values: [UInt64]) -> UInt64 {
+    values.isEmpty ? 0 : values.reduce(0, +) / UInt64(values.count)
 }
 
 private func variation(_ values: [Double]) -> Double? {
@@ -332,7 +348,7 @@ enum BenchmarkRunner {
             generatedTokens: result.generated_tokens,
             tokensPerSecond: result.tokens_per_second,
             elapsedSeconds: result.elapsed_seconds,
-            dispatchCount: result.dispatch_count,
+            dispatchReceipt: JunoDispatchReceipt(result),
             startedAt: startedAt,
             finishedAt: finishedAt,
             energy: nil
@@ -357,6 +373,8 @@ enum BenchmarkRunner {
             elapsed_seconds: 0,
             tokens_per_second: 0,
             dispatch_count: 0,
+            q2_k_dispatch_count: 0,
+            iq2_s_dispatch_count: 0,
             output_bytes: 0
         )
     }

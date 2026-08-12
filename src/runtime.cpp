@@ -387,7 +387,7 @@ static int run_model(
 
     std::string response;
     response.reserve(static_cast<size_t>(generation_limit) * 4);
-    juno_sme2_reset_dispatch_count();
+    juno_sme2_reset_dispatch_receipt();
     const int64_t start = llama_time_us();
     int32_t generated_tokens = 0;
 
@@ -436,7 +436,8 @@ static int run_model(
     }
 
     const int64_t end = llama_time_us();
-    const uint64_t dispatch_count = juno_sme2_dispatch_count();
+    const juno_sme2_dispatch_receipt dispatch_receipt = juno_sme2_get_dispatch_receipt();
+    const uint64_t dispatch_count = dispatch_receipt.q2_k + dispatch_receipt.iq2_s;
     llama_sampler_free(sampler);
     llama_free(context);
 
@@ -456,6 +457,8 @@ static int run_model(
         elapsed_seconds,
         tokens_per_second,
         dispatch_count,
+        dispatch_receipt.q2_k,
+        dispatch_receipt.iq2_s,
         response.size(),
     };
     return 0;

@@ -10,9 +10,21 @@ extern "C" {
 
 size_t juno_sme_vector_length(void);
 int juno_sme2_available(void);
-void juno_sme2_reset_dispatch_count(void);
-void juno_sme2_record_dispatch(void);
-uint64_t juno_sme2_dispatch_count(void);
+
+enum juno_sme2_kernel {
+    JUNO_SME2_KERNEL_Q2_K = 0,
+    JUNO_SME2_KERNEL_IQ2_S = 1,
+    JUNO_SME2_KERNEL_COUNT = 2,
+};
+
+struct juno_sme2_dispatch_receipt {
+    uint64_t q2_k;
+    uint64_t iq2_s;
+};
+
+void juno_sme2_reset_dispatch_receipt(void);
+void juno_sme2_record_dispatch(enum juno_sme2_kernel kernel);
+struct juno_sme2_dispatch_receipt juno_sme2_get_dispatch_receipt(void);
 
 #ifdef __cplusplus
 }

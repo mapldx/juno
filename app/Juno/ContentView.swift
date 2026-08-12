@@ -1160,7 +1160,7 @@ struct ContentView: View {
             response.engine.rawValue
         ]
         if response.engine == .juno, response.dispatchCount > 0 {
-            details.append("SME2 verified")
+            details.append("\(response.dispatchReceipt.verifiedFormats.joined(separator: " + ")) verified")
         }
         return details.joined(separator: " · ")
     }

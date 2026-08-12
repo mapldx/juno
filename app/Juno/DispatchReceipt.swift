@@ -1,0 +1,26 @@
+import Foundation
+
+struct JunoDispatchReceipt: Sendable {
+    let q2K: UInt64
+    let iq2S: UInt64
+
+    var total: UInt64 {
+        q2K + iq2S
+    }
+
+    var verifiedFormats: [String] {
+        var formats: [String] = []
+        if q2K > 0 {
+            formats.append("Q2_K")
+        }
+        if iq2S > 0 {
+            formats.append("IQ2_S")
+        }
+        return formats
+    }
+
+    init(_ result: juno_benchmark_result) {
+        q2K = result.q2_k_dispatch_count
+        iq2S = result.iq2_s_dispatch_count
+    }
+}

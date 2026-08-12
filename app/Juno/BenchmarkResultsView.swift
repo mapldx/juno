@@ -118,11 +118,21 @@ struct BenchmarkResultsView: View {
                     tableRow("Run energy", native: energy(nativeEnergy), juno: energy(junoEnergy))
                 }
 
-                tableRow(
-                    "SME2 dispatches",
-                    native: comparison.native.dispatchCount.formatted(),
-                    juno: comparison.juno.dispatchCount.formatted()
-                )
+                if comparison.native.q2KDispatchCount > 0 || comparison.juno.q2KDispatchCount > 0 {
+                    tableRow(
+                        "Q2_K dispatches",
+                        native: comparison.native.q2KDispatchCount.formatted(),
+                        juno: comparison.juno.q2KDispatchCount.formatted()
+                    )
+                }
+
+                if comparison.native.iq2SDispatchCount > 0 || comparison.juno.iq2SDispatchCount > 0 {
+                    tableRow(
+                        "IQ2_S dispatches",
+                        native: comparison.native.iq2SDispatchCount.formatted(),
+                        juno: comparison.juno.iq2SDispatchCount.formatted()
+                    )
+                }
             }
             .monospacedDigit()
 

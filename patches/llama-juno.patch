@@ -160,7 +160,7 @@ index 9689ca3ce..1f5a0f054 100644
 +                };
 +                std::memset(args.dst, 0, args.rows * sizeof(float));
 +                juno_q2_k_sme2(&args);
-+                juno_sme2_record_dispatch();
++                juno_sme2_record_dispatch(JUNO_SME2_KERNEL_Q2_K);
 +            }
 +
 +            static std::atomic<bool> receipt{false};
@@ -278,7 +278,7 @@ index 9689ca3ce..1f5a0f054 100644
 +                };
 +                std::memset(args.dst, 0, args.rows * sizeof(float));
 +                juno_iq2_s_sme2(&args);
-+                juno_sme2_record_dispatch();
++                juno_sme2_record_dispatch(JUNO_SME2_KERNEL_IQ2_S);
 +            }
 +
 +            static std::atomic<bool> receipt{false};

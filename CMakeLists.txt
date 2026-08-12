@@ -44,6 +44,13 @@ target_include_directories(test-iq2-s-sme2 PRIVATE include)
 target_compile_features(test-iq2-s-sme2 PRIVATE cxx_std_17)
 add_test(NAME iq2-s-sme2 COMMAND test-iq2-s-sme2)
 
+add_executable(test-dispatch-receipts
+  tests/test_dispatch_receipts.cpp
+  $<TARGET_OBJECTS:juno-sme2>)
+target_include_directories(test-dispatch-receipts PRIVATE include)
+target_compile_features(test-dispatch-receipts PRIVATE cxx_std_17)
+add_test(NAME dispatch-receipts COMMAND test-dispatch-receipts)
+
 add_executable(test-source-pages tests/test_source_pages.cpp)
 target_link_libraries(test-source-pages PRIVATE juno-source-pages)
 add_test(NAME source-pages COMMAND test-source-pages)

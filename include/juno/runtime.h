@@ -65,6 +65,8 @@ struct juno_benchmark_result {
     double elapsed_seconds;
     double tokens_per_second;
     uint64_t dispatch_count;
+    uint64_t q2_k_dispatch_count;
+    uint64_t iq2_s_dispatch_count;
     size_t output_bytes;
 };
 
