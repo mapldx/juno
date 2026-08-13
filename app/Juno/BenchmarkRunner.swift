@@ -20,7 +20,7 @@ struct BenchmarkRun: Sendable {
         guard !samples.isEmpty else {
             return 0
         }
-        return q2KDispatchCount + iq2SDispatchCount + iq3XXSDispatchCount
+        return q2KDispatchCount + iq2SDispatchCount + iq3XXSDispatchCount + iq3SDispatchCount
     }
 
     var q2KDispatchCount: UInt64 {
@@ -33,6 +33,10 @@ struct BenchmarkRun: Sendable {
 
     var iq3XXSDispatchCount: UInt64 {
         average(samples.map { $0.dispatchReceipt.iq3XXS })
+    }
+
+    var iq3SDispatchCount: UInt64 {
+        average(samples.map { $0.dispatchReceipt.iq3S })
     }
 
     var energy: EnergyMeasurement? {
@@ -380,6 +384,7 @@ enum BenchmarkRunner {
             q2_k_dispatch_count: 0,
             iq2_s_dispatch_count: 0,
             iq3_xxs_dispatch_count: 0,
+            iq3_s_dispatch_count: 0,
             output_bytes: 0
         )
     }

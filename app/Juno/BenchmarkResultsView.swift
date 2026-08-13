@@ -141,6 +141,14 @@ struct BenchmarkResultsView: View {
                         juno: comparison.juno.iq3XXSDispatchCount.formatted()
                     )
                 }
+
+                if comparison.native.iq3SDispatchCount > 0 || comparison.juno.iq3SDispatchCount > 0 {
+                    tableRow(
+                        "IQ3_S dispatches",
+                        native: comparison.native.iq3SDispatchCount.formatted(),
+                        juno: comparison.juno.iq3SDispatchCount.formatted()
+                    )
+                }
             }
             .monospacedDigit()
 

@@ -29,6 +29,13 @@ target_include_directories(juno-iq3-xxs-sme2 PUBLIC include)
 target_compile_options(juno-iq3-xxs-sme2 PRIVATE
   -mcpu=native+dotprod+i8mm+nosve+sme+sve+sve2+sme2+fp16)
 
+add_library(juno-iq3-s-sme2 OBJECT
+  src/iq3_s_pack.c
+  src/iq3_s_sme2.c)
+target_include_directories(juno-iq3-s-sme2 PUBLIC include)
+target_compile_options(juno-iq3-s-sme2 PRIVATE
+  -mcpu=native+dotprod+i8mm+nosve+sme+sve+sve2+sme2+fp16)
+
 add_library(juno-source-pages STATIC src/source_pages.cpp)
 target_include_directories(juno-source-pages PUBLIC src)
 target_compile_features(juno-source-pages PUBLIC cxx_std_17)
@@ -58,6 +65,14 @@ add_executable(test-iq3-xxs-sme2
 target_include_directories(test-iq3-xxs-sme2 PRIVATE include)
 target_compile_features(test-iq3-xxs-sme2 PRIVATE cxx_std_17)
 add_test(NAME iq3-xxs-sme2 COMMAND test-iq3-xxs-sme2)
+
+add_executable(test-iq3-s-sme2
+  tests/test_iq3_s_sme2.cpp
+  $<TARGET_OBJECTS:juno-sme2>
+  $<TARGET_OBJECTS:juno-iq3-s-sme2>)
+target_include_directories(test-iq3-s-sme2 PRIVATE include)
+target_compile_features(test-iq3-s-sme2 PRIVATE cxx_std_17)
+add_test(NAME iq3-s-sme2 COMMAND test-iq3-s-sme2)
 
 add_executable(test-dispatch-receipts
   tests/test_dispatch_receipts.cpp

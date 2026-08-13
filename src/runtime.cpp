@@ -27,7 +27,8 @@ static void discard_log(ggml_log_level, const char *, void *) {
 }
 
 static juno_tensor_status tensor_status(ggml_type type, const int64_t * dimensions) {
-    if (type != GGML_TYPE_Q2_K && type != GGML_TYPE_IQ2_S && type != GGML_TYPE_IQ3_XXS) {
+    if (type != GGML_TYPE_Q2_K && type != GGML_TYPE_IQ2_S &&
+        type != GGML_TYPE_IQ3_XXS && type != GGML_TYPE_IQ3_S) {
         return JUNO_TENSOR_UNSUPPORTED;
     }
     if (dimensions[0] % 256 != 0 || dimensions[1] % 64 != 0 || dimensions[2] != 1) {
@@ -56,6 +57,7 @@ struct juno_model * juno_model_load(const char * path, int accelerated) {
     setenv("GGML_JUNO_Q2_K", accelerated ? "1" : "0", 1);
     setenv("GGML_JUNO_IQ2_S", accelerated ? "1" : "0", 1);
     setenv("GGML_JUNO_IQ3_XXS", accelerated ? "1" : "0", 1);
+    setenv("GGML_JUNO_IQ3_S", accelerated ? "1" : "0", 1);
     setenv("GGML_JUNO_RELEASE_SOURCE_PAGES", accelerated ? "1" : "0", 1);
 
     llama_model_params params = llama_model_default_params();
@@ -118,7 +120,8 @@ int juno_model_quantization(const char * path, char * buffer, size_t size, int *
     std::memcpy(buffer, name, length + 1);
     if (accelerated) {
         *accelerated = file_type == LLAMA_FTYPE_MOSTLY_Q2_K ||
-            file_type == LLAMA_FTYPE_MOSTLY_IQ2_S || file_type == LLAMA_FTYPE_MOSTLY_IQ3_XXS;
+            file_type == LLAMA_FTYPE_MOSTLY_IQ2_S || file_type == LLAMA_FTYPE_MOSTLY_IQ3_XXS ||
+            file_type == LLAMA_FTYPE_MOSTLY_IQ3_S;
     }
     gguf_free(context);
     return 0;
@@ -440,7 +443,7 @@ static int run_model(
     const int64_t end = llama_time_us();
     const juno_sme2_dispatch_receipt dispatch_receipt = juno_sme2_get_dispatch_receipt();
     const uint64_t dispatch_count = dispatch_receipt.q2_k + dispatch_receipt.iq2_s +
-        dispatch_receipt.iq3_xxs;
+        dispatch_receipt.iq3_xxs + dispatch_receipt.iq3_s;
     llama_sampler_free(sampler);
     llama_free(context);
 
@@ -463,6 +466,7 @@ static int run_model(
         dispatch_receipt.q2_k,
         dispatch_receipt.iq2_s,
         dispatch_receipt.iq3_xxs,
+        dispatch_receipt.iq3_s,
         response.size(),
     };
     return 0;
