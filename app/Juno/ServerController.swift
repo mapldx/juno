@@ -3,6 +3,14 @@ import Foundation
 
 @MainActor
 final class ServerController: NSObject, ObservableObject {
+    struct Metrics: Equatable {
+        var activeRequests = 0
+        var queuedRequests = 0
+        var generatedTokens: UInt64 = 0
+        var generationTokensPerSecond = 0.0
+        var uptimeSeconds: TimeInterval = 0
+    }
+
     enum State: Equatable {
         case stopped
         case starting
@@ -14,12 +22,16 @@ final class ServerController: NSObject, ObservableObject {
     @Published private(set) var state = State.stopped
     @Published private(set) var endpoint: URL?
     @Published private(set) var servedModelURL: URL?
+    @Published private(set) var metrics = Metrics()
 
     private let executableURL: URL?
     private var process: Process?
     private var outputPipe: Pipe?
     private var output = ""
     private var hasModelAccess = false
+    private var metricsURL: URL?
+    private var metricsTask: Task<Void, Never>?
+    private var startedAt: Date?
 
     init(executableURL: URL? = Bundle.main.url(forAuxiliaryExecutable: "llama-server")) {
         self.executableURL = executableURL
@@ -34,6 +46,7 @@ final class ServerController: NSObject, ObservableObject {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        metricsTask?.cancel()
         process?.terminate()
     }
 
@@ -58,6 +71,7 @@ final class ServerController: NSObject, ObservableObject {
             "--host", "127.0.0.1",
             "--port", String(port),
             "-np", "1",
+            "--metrics",
             "--cors-origins", "localhost",
             "--no-cors-credentials",
         ]
@@ -78,6 +92,8 @@ final class ServerController: NSObject, ObservableObject {
         self.servedModelURL = modelURL
         self.hasModelAccess = modelURL.startAccessingSecurityScopedResource()
         self.endpoint = endpoint
+        self.metricsURL = URL(string: "http://127.0.0.1:\(port)/metrics")
+        self.metrics = Metrics()
         self.state = .starting
 
         outputPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
@@ -125,7 +141,60 @@ final class ServerController: NSObject, ObservableObject {
         }
         if state == .starting && output.contains("listening on http://") {
             state = .ready
+            startedAt = Date()
+            startMetricsPolling()
         }
+    }
+
+    private func startMetricsPolling() {
+        metricsTask?.cancel()
+        metricsTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshMetrics()
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    private func refreshMetrics() async {
+        guard let metricsURL, let startedAt else {
+            return
+        }
+
+        do {
+            let (data, response) = try await URLSession.shared.data(from: metricsURL)
+            guard let response = response as? HTTPURLResponse, response.statusCode == 200,
+                  var metrics = Self.parseMetrics(data) else {
+                return
+            }
+            metrics.uptimeSeconds = Date().timeIntervalSince(startedAt)
+            self.metrics = metrics
+        } catch {
+            return
+        }
+    }
+
+    private static func parseMetrics(_ data: Data) -> Metrics? {
+        let text = String(decoding: data, as: UTF8.self)
+        var values: [Substring: Double] = [:]
+
+        for line in text.split(whereSeparator: \Character.isNewline) where !line.hasPrefix("#") {
+            let fields = line.split(whereSeparator: \Character.isWhitespace)
+            if fields.count == 2, let value = Double(fields[1]) {
+                values[fields[0]] = value
+            }
+        }
+
+        guard values["llamacpp:tokens_predicted_total"] != nil else {
+            return nil
+        }
+
+        return Metrics(
+            activeRequests: Int(values["llamacpp:requests_processing"] ?? 0),
+            queuedRequests: Int(values["llamacpp:requests_deferred"] ?? 0),
+            generatedTokens: UInt64(values["llamacpp:tokens_predicted_total"] ?? 0),
+            generationTokensPerSecond: values["llamacpp:predicted_tokens_seconds"] ?? 0
+        )
     }
 
     private func didTerminate(_ process: Process) {
@@ -144,11 +213,16 @@ final class ServerController: NSObject, ObservableObject {
     }
 
     private func finish() {
+        metricsTask?.cancel()
+        metricsTask = nil
         outputPipe?.fileHandleForReading.readabilityHandler = nil
         process?.terminationHandler = nil
         process = nil
         outputPipe = nil
         endpoint = nil
+        metricsURL = nil
+        startedAt = nil
+        metrics = Metrics()
 
         if hasModelAccess {
             servedModelURL?.stopAccessingSecurityScopedResource()

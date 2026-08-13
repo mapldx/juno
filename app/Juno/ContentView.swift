@@ -1021,6 +1021,9 @@ struct ContentView: View {
                     .pointingHandCursor()
                 }
 
+                Divider()
+
+                serverMetrics
             }
         }
         .padding(18)
@@ -1029,6 +1032,66 @@ struct ContentView: View {
             reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 1),
             value: serverController.state
         )
+    }
+
+    private var serverMetrics: some View {
+        HStack(alignment: .top, spacing: 28) {
+            serverMetric(
+                title: "Active requests",
+                value: serverController.metrics.activeRequests.formatted(),
+                detail: serverController.metrics.queuedRequests > 0
+                    ? "\(serverController.metrics.queuedRequests.formatted()) queued"
+                    : nil
+            )
+            serverMetric(
+                title: "Generated",
+                value: serverController.metrics.generatedTokens.formatted(),
+                detail: "tokens"
+            )
+            serverMetric(
+                title: "Generation speed",
+                value: serverController.metrics.generationTokensPerSecond > 0
+                    ? serverController.metrics.generationTokensPerSecond.formatted(.number.precision(.fractionLength(1)))
+                    : "—",
+                detail: serverController.metrics.generationTokensPerSecond > 0 ? "tokens/s" : nil
+            )
+            serverMetric(
+                title: "Uptime",
+                value: serverUptime,
+                detail: nil
+            )
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func serverMetric(title: String, value: String, detail: String?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Text(value)
+                .font(.title3.weight(.semibold))
+                .monospacedDigit()
+
+            if let detail {
+                Text(detail)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var serverUptime: String {
+        let seconds = Int(serverController.metrics.uptimeSeconds)
+        if seconds < 60 {
+            return "\(seconds)s"
+        }
+        if seconds < 3_600 {
+            return "\(seconds / 60)m \(seconds % 60)s"
+        }
+        return "\(seconds / 3_600)h \((seconds % 3_600) / 60)m"
     }
 
     @ViewBuilder
