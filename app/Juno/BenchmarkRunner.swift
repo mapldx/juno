@@ -391,6 +391,7 @@ enum BenchmarkRunner {
             iq3_xxs_dispatch_count: 0,
             iq3_s_dispatch_count: 0,
             iq4_xs_dispatch_count: 0,
+            iq2_xs_dispatch_count: 0,
             output_bytes: 0
         )
     }

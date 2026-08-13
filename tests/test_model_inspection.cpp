@@ -36,7 +36,7 @@ int main() {
     close(descriptor);
 
     ggml_init_params parameters{
-        11 * ggml_tensor_overhead(),
+        12 * ggml_tensor_overhead(),
         nullptr,
         true,
     };
@@ -51,6 +51,7 @@ int main() {
     ggml_tensor * iq3 = add_tensor(tensors, metadata, "iq3", GGML_TYPE_IQ3_XXS, 256, 64);
     ggml_tensor * iq3s = add_tensor(tensors, metadata, "iq3s", GGML_TYPE_IQ3_S, 256, 64);
     ggml_tensor * iq4xs = add_tensor(tensors, metadata, "iq4xs", GGML_TYPE_IQ4_XS, 256, 64);
+    ggml_tensor * iq2xs = add_tensor(tensors, metadata, "iq2xs", GGML_TYPE_IQ2_XS, 256, 64);
     ggml_tensor * fallback = add_tensor(tensors, metadata, "fallback", GGML_TYPE_Q2_K, 256, 63);
     ggml_tensor * unsupported = add_tensor(tensors, metadata, "unsupported", GGML_TYPE_F32, 256, 64);
     if (!gguf_write_to_file(metadata, path, true)) {
@@ -58,14 +59,14 @@ int main() {
     }
 
     juno_model_inspection summary{};
-    if (juno_model_inspect(path, nullptr, 0, &summary) != 0 || summary.tensor_count != 7 ||
-        summary.eligible_tensor_count != 5 || summary.fallback_tensor_count != 1 ||
+    if (juno_model_inspect(path, nullptr, 0, &summary) != 0 || summary.tensor_count != 8 ||
+        summary.eligible_tensor_count != 6 || summary.fallback_tensor_count != 1 ||
         summary.unsupported_tensor_count != 1) {
         return 1;
     }
 
     const uint64_t eligible_bytes = ggml_nbytes(q2) + ggml_nbytes(iq2) + ggml_nbytes(iq3) +
-        ggml_nbytes(iq3s) + ggml_nbytes(iq4xs);
+        ggml_nbytes(iq3s) + ggml_nbytes(iq4xs) + ggml_nbytes(iq2xs);
     const uint64_t fallback_bytes = ggml_nbytes(fallback);
     const uint64_t unsupported_bytes = ggml_nbytes(unsupported);
     if (summary.eligible_weight_bytes != eligible_bytes || summary.fallback_weight_bytes != fallback_bytes ||
@@ -74,7 +75,7 @@ int main() {
         return 1;
     }
 
-    std::array<juno_tensor_info, 7> report{};
+    std::array<juno_tensor_info, 8> report{};
     if (juno_model_inspect(path, report.data(), report.size() - 1, &summary) == 0 ||
         juno_model_inspect(path, report.data(), report.size(), &summary) != 0) {
         return 1;
@@ -83,7 +84,8 @@ int main() {
         report[0].dimensions[0] != 256 || report[0].dimensions[1] != 64 ||
         report[0].status != JUNO_TENSOR_ELIGIBLE || report[2].status != JUNO_TENSOR_ELIGIBLE ||
         report[3].status != JUNO_TENSOR_ELIGIBLE || report[4].status != JUNO_TENSOR_ELIGIBLE ||
-        report[5].status != JUNO_TENSOR_FALLBACK || report[6].status != JUNO_TENSOR_UNSUPPORTED) {
+        report[5].status != JUNO_TENSOR_ELIGIBLE || report[6].status != JUNO_TENSOR_FALLBACK ||
+        report[7].status != JUNO_TENSOR_UNSUPPORTED) {
         return 1;
     }
 
