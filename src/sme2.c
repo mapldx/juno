@@ -33,6 +33,7 @@ struct juno_sme2_dispatch_receipt juno_sme2_get_dispatch_receipt(void) {
         atomic_load_explicit(&dispatch_counts[JUNO_SME2_KERNEL_IQ2_S], memory_order_relaxed),
         atomic_load_explicit(&dispatch_counts[JUNO_SME2_KERNEL_IQ3_XXS], memory_order_relaxed),
         atomic_load_explicit(&dispatch_counts[JUNO_SME2_KERNEL_IQ3_S], memory_order_relaxed),
+        atomic_load_explicit(&dispatch_counts[JUNO_SME2_KERNEL_IQ4_XS], memory_order_relaxed),
     };
 }
 
