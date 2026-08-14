@@ -174,9 +174,25 @@ struct ContentView: View {
             )
 
             Spacer()
+
+            VStack(alignment: .leading, spacing: 4) {
+                Link(destination: URL(string: "https://github.com/mapldx/juno")!) {
+                    HStack(spacing: 4) {
+                        Text("GitHub")
+                        Image(systemName: "arrow.up.right")
+                    }
+                }
+                .font(.footnote)
+
+                Text("Version \(appVersion)")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 10)
         }
         .padding(12)
         .padding(.top, 12)
+        .padding(.bottom, 12)
     }
 
     private var chat: some View {
@@ -909,17 +925,15 @@ struct ContentView: View {
 
     private var hardware: some View {
         VStack(alignment: .leading, spacing: 28) {
-            Image(systemName: available ? "checkmark.circle.fill" : "cpu")
+            Image(systemName: hardwareReady ? "checkmark.circle.fill" : "cpu")
                 .font(.system(size: 44, weight: .regular))
-                .foregroundStyle(available ? Color.green : Color.secondary)
+                .foregroundStyle(hardwareReady ? Color.green : Color.secondary)
 
             VStack(alignment: .leading, spacing: 7) {
-                Text(available ? "SME2 available" : "SME2 unavailable")
+                Text(hardwareTitle)
                     .font(.title.weight(.semibold))
 
-                Text(available
-                     ? "This Mac provides the hardware Juno uses."
-                     : "This Mac does not provide SME2 hardware.")
+                Text(hardwareDescription)
                     .foregroundStyle(.secondary)
             }
 
@@ -948,12 +962,41 @@ struct ContentView: View {
                     Text("Vector width").foregroundStyle(.secondary)
                     Text(available ? "\(vectorLength * 8)-bit" : "—").fontWeight(.medium).monospacedDigit()
                 }
+                GridRow {
+                    Text("Juno requires").foregroundStyle(.secondary)
+                    Text("SME2, 512-bit streaming vectors").fontWeight(.medium)
+                }
             }
 
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(40)
+    }
+
+    private var hardwareReady: Bool {
+        available && vectorLength == 64
+    }
+
+    private var hardwareTitle: String {
+        if hardwareReady {
+            return "Juno ready"
+        }
+        return available ? "Unsupported vector length" : "SME2 unavailable"
+    }
+
+    private var hardwareDescription: String {
+        if hardwareReady {
+            return "This Mac provides the hardware Juno uses."
+        }
+        if available {
+            return "This Mac has SME2, but Juno requires a 512-bit streaming vector length."
+        }
+        return "This Mac does not provide SME2 hardware."
+    }
+
+    private var appVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
     }
 
     private var serve: some View {
