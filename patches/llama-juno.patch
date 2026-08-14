@@ -1105,7 +1105,7 @@ index b31e92e2d..980b9dabe 100644
 +            if (release_source_pages_now) {
 +                source_pages_released = true;
 +            }
-+            if (process_source_pages) {
++            if (process_source_pages && !std::getenv("GGML_JUNO_QUIET")) {
 +                std::fprintf(
 +                    stderr,
 +                    "load_all_data: %s %.2f MiB of copied source pages\n",

@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(juno LANGUAGES C CXX)
 
+include(GNUInstallDirs)
+
 option(JUNO_BUILD_RUNTIME "Build the llama.cpp runtime" OFF)
 
 add_library(juno-sme2 OBJECT src/sme2.c)
@@ -117,6 +119,14 @@ target_link_libraries(test-source-pages PRIVATE juno-source-pages)
 add_test(NAME source-pages COMMAND test-source-pages)
 
 if(JUNO_BUILD_RUNTIME)
+  if(APPLE)
+    set(JUNO_INSTALL_RPATH "@executable_path/../${CMAKE_INSTALL_LIBDIR}")
+    set(JUNO_LIBRARY_INSTALL_RPATH "@loader_path")
+  else()
+    set(JUNO_INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
+    set(JUNO_LIBRARY_INSTALL_RPATH "$ORIGIN")
+  endif()
+
   set(LLAMA_BUILD_COMMON ON)
   set(LLAMA_BUILD_TOOLS ON)
   set(LLAMA_BUILD_SERVER ON)
@@ -130,9 +140,56 @@ if(JUNO_BUILD_RUNTIME)
   target_include_directories(juno-runtime PUBLIC include)
   target_link_libraries(juno-runtime PRIVATE llama-common)
   target_compile_features(juno-runtime PRIVATE cxx_std_17)
+  set_target_properties(juno-runtime PROPERTIES
+    INSTALL_RPATH "${JUNO_LIBRARY_INSTALL_RPATH}")
+
+  add_executable(juno
+    tools/juno.cpp
+    $<TARGET_OBJECTS:juno-sme2>)
+  target_link_libraries(juno PRIVATE juno-runtime)
+  target_compile_features(juno PRIVATE cxx_std_17)
+  set_target_properties(juno PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    INSTALL_RPATH "${JUNO_INSTALL_RPATH}")
+
+  set_target_properties(llama-server PROPERTIES
+    INSTALL_RPATH "${JUNO_INSTALL_RPATH}")
+
+  install(TARGETS
+    juno
+    llama-server
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+  install(TARGETS
+    juno-runtime
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
+
+  if(BUILD_SHARED_LIBS)
+    set_target_properties(
+      llama-server-impl
+      llama-common
+      mtmd
+      llama
+      ggml
+      ggml-cpu
+      ggml-base
+      PROPERTIES INSTALL_RPATH "${JUNO_LIBRARY_INSTALL_RPATH}")
+
+    install(TARGETS
+      llama-server-impl
+      llama-common
+      mtmd
+      llama
+      ggml
+      ggml-cpu
+      ggml-base
+      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
+  endif()
 
   add_executable(test-model-inspection tests/test_model_inspection.cpp)
   target_link_libraries(test-model-inspection PRIVATE juno-runtime ggml)
   target_compile_features(test-model-inspection PRIVATE cxx_std_17)
   add_test(NAME model-inspection COMMAND test-model-inspection)
+
+  add_test(NAME cli-help COMMAND juno --help)
 endif()

@@ -11,6 +11,7 @@ model_path="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 work_dir=$(mktemp -d /tmp/juno-patch.XXXXXX)
 project_dir="$work_dir/juno"
 build_dir="$work_dir/build"
+install_dir="$work_dir/install"
 trace_path="$work_dir/runtime.txt"
 
 trap 'rm -rf "$work_dir"' EXIT
@@ -22,10 +23,13 @@ cp -R \
   "$repo_root/patches" \
   "$repo_root/src" \
   "$repo_root/tests" \
+  "$repo_root/tools" \
   "$project_dir/"
 
-git clone https://github.com/ggml-org/llama.cpp "$project_dir/vendor/llama.cpp"
-git -C "$project_dir/vendor/llama.cpp" checkout 6ea215d171fd31df943bf1ac8227129f2b963160
+git init "$project_dir/vendor/llama.cpp"
+git -C "$project_dir/vendor/llama.cpp" remote add origin https://github.com/ggml-org/llama.cpp
+git -C "$project_dir/vendor/llama.cpp" fetch --depth 1 origin 6ea215d171fd31df943bf1ac8227129f2b963160
+git -C "$project_dir/vendor/llama.cpp" checkout --detach FETCH_HEAD
 git -C "$project_dir/vendor/llama.cpp" apply "$project_dir/patches/llama-juno.patch"
 
 cmake -S "$project_dir" -B "$build_dir" \
@@ -36,8 +40,11 @@ cmake -S "$project_dir" -B "$build_dir" \
   -DGGML_ACCELERATE=OFF \
   -DGGML_BLAS=OFF \
   -DGGML_CPU_KLEIDIAI=ON
-cmake --build "$build_dir" -j 10 --target juno-runtime llama-bench test-source-pages
-ctest --test-dir "$build_dir" --output-on-failure -R '^source-pages$'
+cmake --build "$build_dir" -j 10 --target juno llama-server llama-bench test-source-pages
+ctest --test-dir "$build_dir" --output-on-failure -R '^(source-pages|cli-help)$'
+cmake --install "$build_dir" --prefix "$install_dir"
+"$install_dir/bin/juno" --help >/dev/null
+test -x "$install_dir/bin/llama-server"
 
 GGML_JUNO_Q2_K=1 \
 GGML_JUNO_IQ2_S=1 \
