@@ -202,9 +202,9 @@ enum BenchmarkRunner {
     private static let responseMaximumTokens: Int32 = 128
     private static let warmupGeneratedTokens: Int32 = 16
     static let prompt = """
-    Complete this story:
+    Turn this private voice memo into a concise reminder with a title, deadline, and checklist:
 
-    Juno is a tiny jellyfish who lives inside a laptop. Every time someone asks for help, Juno
+    "Before Friday, send Maya the revised launch deck, confirm the 2 PM demo with the design team, and ask Leo whether the battery results are ready. Do not publish anything until Maya approves the final numbers."
     """
 
     static func run(
