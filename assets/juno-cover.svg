@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 360" role="img" aria-labelledby="title description">
+  <title id="title">Juno</title>
+  <desc id="description">Juno jellyfish mark and wordmark on an orange background</desc>
+
+  <rect width="1280" height="360" rx="36" fill="#FF5A1F"/>
+
+  <g fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-width="12" opacity="0.11">
+    <path d="M54 342C61 301 69 267 88 229M72 286C55 270 46 253 43 235M80 259C105 246 119 228 126 205M64 313C93 305 113 291 126 272"/>
+    <path d="M1226 342C1219 301 1211 267 1192 229M1208 286C1225 270 1234 253 1237 235M1200 259C1175 246 1161 228 1154 205M1216 313C1187 305 1167 291 1154 272"/>
+  </g>
+
+  <g fill="#FFFFFF" opacity="0.11">
+    <circle cx="144" cy="184" r="7"/>
+    <circle cx="157" cy="151" r="4"/>
+    <circle cx="1136" cy="184" r="7"/>
+    <circle cx="1123" cy="151" r="4"/>
+  </g>
+
+  <g transform="translate(300 66) scale(0.45)">
+    <path
+      fill="#FFFFFF"
+      d="M118 265C118 157 179 96 256 96C333 96 394 157 394 265C394 304 372 326 337 332H175C140 326 118 304 118 265Z"
+    />
+    <path
+      fill="none"
+      stroke="#FFFFFF"
+      stroke-linecap="round"
+      stroke-width="34"
+      d="M179 319C179 348 183 371 164 397M230 319C230 353 222 376 211 400M282 319C282 353 290 376 301 400M333 319C333 348 329 371 348 397"
+    />
+    <circle cx="218" cy="224" r="14" fill="#FF5A1F"/>
+    <circle cx="294" cy="224" r="14" fill="#FF5A1F"/>
+    <path
+      fill="none"
+      stroke="#FF5A1F"
+      stroke-linecap="round"
+      stroke-width="13"
+      d="M219 268C240 291 272 291 293 268"
+    />
+  </g>
+
+  <text
+    x="545"
+    y="231"
+    fill="#FFFFFF"
+    font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+    font-size="144"
+    font-weight="700"
+    letter-spacing="-7"
+  >Juno</text>
+</svg>
