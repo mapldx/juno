@@ -81,6 +81,7 @@ final class ServerController: NSObject, ObservableObject {
         var environment = ProcessInfo.processInfo.environment
         environment["GGML_JUNO_Q2_K"] = "1"
         environment["GGML_JUNO_IQ2_S"] = "1"
+        environment["GGML_JUNO_IQ2_XS"] = "1"
         environment["GGML_JUNO_IQ3_XXS"] = "1"
         environment["GGML_JUNO_IQ3_S"] = "1"
         environment["GGML_JUNO_IQ4_XS"] = "1"
